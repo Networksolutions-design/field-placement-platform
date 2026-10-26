@@ -4,13 +4,10 @@ import { AdminLayout } from "@/components/layout/AdminLayout";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
-import {
-  signInWithEmailAndPassword,
-  signOut,
-} from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
+import { supabase } from "@/lib/supabase";
 import { Shield, AlertCircle } from "lucide-react";
+
+const GENERIC_ERROR = "Invalid admin credentials.";
 
 export function AdminLogin() {
   const navigate = useNavigate();
@@ -25,34 +22,47 @@ export function AdminLogin() {
     setSubmitting(true);
 
     try {
-      // Admin sessions are browser-session only — must log in fresh each time
-      const userCredential = await signInWithEmailAndPassword(
-        auth,
-        email.trim(),
+      const { data, error: signInError } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
         password,
-      );
+      });
 
-      // Check that this user is actually an admin
-      const adminSnap = await getDoc(doc(db, "admins", userCredential.user.uid));
-
-      if (!adminSnap.exists()) {
-        // Not an admin — sign them out immediately
-        await signOut(auth);
-        setError("Access denied. This account is not an admin.");
-        setSubmitting(false);
+      if (signInError || !data.user) {
+        // 429 = Supabase rate limiting; anything else gets the generic message
+        setError(
+          signInError?.status === 429
+            ? "Too many attempts. Please wait a moment and try again."
+            : GENERIC_ERROR,
+        );
         return;
       }
 
+      // Confirm this user is actually an admin. RLS on `admins` only returns
+      // a row to admins, so a non-admin gets null here.
+      const { data: adminRow, error: adminError } = await supabase
+        .from("admins")
+        .select("id")
+        .eq("id", data.user.id)
+        .maybeSingle();
+
+      if (adminError) {
+        console.error("AdminLogin: admin lookup failed —", adminError.message);
+      }
+
+            if (adminError || !adminRow) {
+        await supabase.auth.signOut();
+        setError(GENERIC_ERROR);
+        return;
+      }
+
+      // Admin sessions must not persist across browser restarts.
+      // This marker lives in sessionStorage, which clears when the browser closes.
+      sessionStorage.setItem("admin_session_active", "true");
+
       navigate("/admin/dashboard");
     } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === "auth/user-not-found" || code === "auth/wrong-password") {
-        setError("Invalid admin credentials.");
-      } else if (code === "auth/invalid-email") {
-        setError("Invalid email address.");
-      } else {
-        setError("Login failed. Please try again.");
-      }
+      console.error("AdminLogin: unexpected error —", err);
+      setError("Login failed. Please try again.");
     } finally {
       setSubmitting(false);
     }

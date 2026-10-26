@@ -1,17 +1,17 @@
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { Layers, Shield } from "lucide-react";
-import { signOut } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { useAuth } from "@/context/AuthContext";
 
 export function AdminLayout({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const { signOut } = useAuth();
 
   async function handleExit() {
     try {
-      await signOut(auth);
+      await signOut();
     } catch {
-      // ignore sign-out errors, still go home
+      // ignore, still navigate home
     }
     navigate("/");
   }

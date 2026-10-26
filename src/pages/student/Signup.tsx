@@ -1,22 +1,67 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import type { AuthError } from "@supabase/supabase-js";
 import { PublicLayout } from "@/components/layout/PublicLayout";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Card } from "@/components/ui/Card";
 import { Spinner } from "@/components/ui/Spinner";
 import { useApp } from "@/context/AppContext";
-import {
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
-  signInWithPopup,
-  GoogleAuthProvider,
-} from "firebase/auth";
-import { doc, setDoc, serverTimestamp, getDoc } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
-import { Mail, ArrowLeft, Chrome } from "lucide-react";
+import { supabase } from "@/lib/supabase";
+import { ArrowLeft, Chrome } from "lucide-react";
 
 type Stage = "form" | "loading";
+
+const MAX_NAME = 150;
+const MAX_EMAIL = 254;
+const MAX_PASSWORD = 72; // bcrypt silently ignores anything beyond this
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+interface PasswordChecks {
+  length: boolean;
+  lower: boolean;
+  upper: boolean;
+  number: boolean;
+  symbol: boolean;
+}
+
+function getPasswordChecks(password: string): PasswordChecks {
+  return {
+    length: password.length >= 6,
+    lower: /[a-z]/.test(password),
+    upper: /[A-Z]/.test(password),
+    number: /\d/.test(password),
+    symbol: /[^a-zA-Z0-9]/.test(password),
+  };
+}
+
+function isPasswordValid(password: string): boolean {
+  return Object.values(getPasswordChecks(password)).every(Boolean);
+}
+
+// Deliberately generic. Supabase returns success with no error for an
+// already-registered email when Confirm email is ON, so most real failures
+// end up here rather than at a specific "email in use" branch.
+function getSignUpErrorMessage(error: AuthError): string {
+  const code = (error as { code?: string }).code;
+  if (
+    error.status === 429 ||
+    code === "over_email_send_rate_limit" ||
+    code === "over_request_rate_limit"
+  ) {
+    return "Too many attempts. Please wait a few minutes and try again.";
+  }
+  if (code === "weak_password") {
+    return "Password is too weak. Please choose a stronger one.";
+  }
+  if (code === "email_address_invalid" || code === "validation_failed") {
+    return "Please enter a valid email address.";
+  }
+  if (code === "signup_disabled") {
+    return "Sign-ups are currently unavailable. Please try again later.";
+  }
+  return "Failed to create account. Please try again.";
+}
 
 export function StudentSignup() {
   const navigate = useNavigate();
@@ -31,35 +76,27 @@ export function StudentSignup() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [showPasswordChecks, setShowPasswordChecks] = useState(false);
 
-  const passwordChecks = {
-    length: form.password.length >= 6,
-    lower: /[a-z]/.test(form.password),
-    upper: /[A-Z]/.test(form.password),
-    number: /\d/.test(form.password),
-    symbol: /[^a-zA-Z0-9]/.test(form.password),
-  };
+  const passwordChecks = getPasswordChecks(form.password);
 
-  const allPasswordChecksPass = Object.values(passwordChecks).every(Boolean);
-
-  function validate() {
+  function validate(): boolean {
     const e: Record<string, string> = {};
-    if (!form.fullName.trim()) e.fullName = "Enter your full name";
-    if (!form.email.trim()) e.email = "Enter your email";
-    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email))
+
+    const name = form.fullName.trim();
+    if (!name) e.fullName = "Enter your full name";
+    else if (name.length > MAX_NAME) e.fullName = `Must be ${MAX_NAME} characters or fewer`;
+
+    const email = form.email.trim();
+    if (!email) e.email = "Enter your email";
+    else if (!EMAIL_PATTERN.test(email) || email.length > MAX_EMAIL)
       e.email = "Enter a valid email";
+
     if (!form.password) e.password = "Enter a password";
-    else if (!allPasswordChecksPass) e.password = "Password does not meet requirements";
+    else if (!isPasswordValid(form.password)) e.password = "Password does not meet requirements";
+
     if (!form.terms) e.terms = "You must accept the terms to continue";
+
     setErrors(e);
     return Object.keys(e).length === 0;
-  }
-
-  function getErrorMessage(error: unknown): string {
-    const code = (error as { code?: string })?.code;
-    if (code === "auth/email-already-in-use") return "This email is already registered.";
-    if (code === "auth/invalid-email") return "Invalid email address.";
-    if (code === "auth/weak-password") return "Password is too weak.";
-    return "Failed to create account. Please try again.";
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -67,90 +104,59 @@ export function StudentSignup() {
     if (!validate()) return;
 
     setStage("loading");
+    const email = form.email.trim().toLowerCase();
 
-    try {
-      const userCredential = await createUserWithEmailAndPassword(
-        auth,
-        form.email.trim(),
-        form.password,
-      );
+    const { error } = await supabase.auth.signUp({
+      email,
+      password: form.password,
+      options: {
+        emailRedirectTo: `${window.location.origin}/verify-email`,
+        // Read by the handle_new_user() trigger. role must stay exactly
+        // 'student' — the trigger ignores anything else, and nothing in
+        // this file should ever send 'admin'.
+        data: {
+          role: "student",
+          full_name: form.fullName.trim(),
+        },
+      },
+    });
 
-      await sendEmailVerification(userCredential.user);
-
-      await setDoc(doc(db, "students", userCredential.user.uid), {
-        uid: userCredential.user.uid,
-        email: form.email.trim(),
-        fullName: form.fullName.trim(),
-        university: "",
-        course: "",
-        yearOfStudy: "",
-        bio: "",
-        skills: [],
-        languages: [],
-        phone: "",
-        portfolioUrl: "",
-        expectedGraduationYear: null,
-        photoUrl: null,
-        featuredPhotoUrls: [],
-        emailVerified: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      showToast("Verification email sent", "success");
-      navigate("/student/verify-email", { replace: true });
-    } catch (error) {
-      showToast(getErrorMessage(error), "error");
+    if (error) {
+      console.error("StudentSignup: signUp failed —", error.message);
+      showToast(getSignUpErrorMessage(error), "error");
       setStage("form");
+      return;
     }
+
+    // An already-registered email also lands here (no error, by design) —
+    // shown identically to a real signup so we never confirm the email exists.
+    showToast("Verification email sent", "success");
+    navigate("/verify-email", { replace: true, state: { email } });
   }
 
-  async function handleGoogleSignIn() {
-    setStage("loading");
-
-    try {
-      const provider = new GoogleAuthProvider();
-      const result = await signInWithPopup(auth, provider);
-      const user = result.user;
-
-      if (!user.email) throw new Error("No email from Google account");
-
-      const studentSnap = await getDoc(doc(db, "students", user.uid));
-
-      if (!studentSnap.exists()) {
-        await setDoc(doc(db, "students", user.uid), {
-          uid: user.uid,
-          email: user.email,
-          fullName: user.displayName ?? "",
-          university: "",
-          course: "",
-          yearOfStudy: "",
-          bio: "",
-          skills: [],
-          languages: [],
-          phone: "",
-          portfolioUrl: "",
-          expectedGraduationYear: null,
-          photoUrl: user.photoURL ?? null,
-          featuredPhotoUrls: [],
-          emailVerified: user.emailVerified,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      if (user.emailVerified) {
-        showToast("Google sign-in successful", "success");
-        navigate("/student/onboarding");
-      } else {
-        showToast("Please verify your Google email and try again.", "error");
-        setStage("form");
-      }
-    } catch (error) {
-      console.error("Google sign-in error:", error);
-      showToast("Google sign-in failed. Please try again.", "error");
-      setStage("form");
-    }
+  function handleGoogleSignIn() {
+    // TEMPORARY: the Google Cloud project backing this Supabase project's
+    // OAuth client is currently suspended, so the Google provider cannot be
+    // enabled in Supabase yet. Calling supabase.auth.signInWithOAuth here
+    // would fail with a provider-not-enabled error.
+    //
+    // To re-enable once the Google Cloud project is restored:
+    //   1. Supabase Dashboard → Authentication → Providers → Google → enable it.
+    //   2. Replace this function body with:
+    //        const { error } = await supabase.auth.signInWithOAuth({
+    //          provider: "google",
+    //          options: { redirectTo: `${window.location.origin}/explore` },
+    //        });
+    //        if (error) {
+    //          console.error("StudentSignup: Google sign-in failed —", error.message);
+    //          showToast("Google sign-in failed. Please try again.", "error");
+    //        }
+    //      signInWithOAuth redirects the browser away immediately on success,
+    //      so there's no further navigation to add here.
+    showToast(
+      "Google sign-in is temporarily unavailable. Please use email/password instead.",
+      "info",
+    );
   }
 
   return (
@@ -172,6 +178,7 @@ export function StudentSignup() {
               label="Full name"
               name="fullName"
               placeholder="Amina Hassan"
+              maxLength={MAX_NAME}
               value={form.fullName}
               onChange={(e) => setForm({ ...form, fullName: e.target.value })}
               error={errors.fullName}
@@ -182,6 +189,7 @@ export function StudentSignup() {
               name="email"
               type="email"
               placeholder="you@students.uni.ac.tz"
+              maxLength={MAX_EMAIL}
               value={form.email}
               onChange={(e) => setForm({ ...form, email: e.target.value })}
               error={errors.email}
@@ -193,6 +201,7 @@ export function StudentSignup() {
                 name="password"
                 type="password"
                 placeholder="At least 6 characters"
+                maxLength={MAX_PASSWORD}
                 value={form.password}
                 onChange={(e) => {
                   setForm({ ...form, password: e.target.value });

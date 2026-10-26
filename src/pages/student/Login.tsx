@@ -1,110 +1,144 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import type { AuthError } from "@supabase/supabase-js";
 import { useApp } from "@/context/AppContext";
 import { Spinner } from "@/components/ui/Spinner";
-import {
-  signInWithEmailAndPassword,
-  GoogleAuthProvider,
-  signInWithPopup,
-} from "firebase/auth";
-import { doc, setDoc, getDoc, serverTimestamp } from "firebase/firestore";
-import { auth, db } from "@/lib/firebase";
-import { Chrome } from "lucide-react";
+import { supabase } from "@/lib/supabase";
+import { Chrome, AlertCircle } from "lucide-react";
+
+const MAX_EMAIL = 254;
+const MAX_PASSWORD = 72;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const MSG_INVALID = "Invalid email or password.";
+const MSG_RATE_LIMIT = "Too many attempts. Please wait a moment and try again.";
+const MSG_GENERIC = "Login failed. Please try again.";
+const MSG_UNVERIFIED = "Please verify your email first.";
+
+type LoginFailure = "invalid" | "unverified" | "rate_limit" | "generic";
+
+function classifyLoginError(error: AuthError): LoginFailure {
+  const code = (error as { code?: string }).code;
+  const message = error.message.toLowerCase();
+
+  if (
+    error.status === 429 ||
+    code === "over_request_rate_limit" ||
+    code === "over_email_send_rate_limit" ||
+    message.includes("rate")
+  ) {
+    return "rate_limit";
+  }
+  if (code === "email_not_confirmed" || message.includes("not confirmed")) {
+    return "unverified";
+  }
+  if (
+    code === "invalid_credentials" ||
+    message.includes("invalid login credentials")
+  ) {
+    return "invalid";
+  }
+  return "generic";
+}
 
 export function StudentLogin() {
   const navigate = useNavigate();
   const { showToast } = useApp();
-  const [form, setForm] = useState({ email: "", password: "" });
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
 
-  function getAuthErrorMessage(error: unknown): string {
-    const code = (error as { code?: string })?.code;
-    if (code === "auth/user-not-found") return "No account found with this email.";
-    if (code === "auth/wrong-password") return "Incorrect password.";
-    if (code === "auth/invalid-email") return "Invalid email address.";
-    if (code === "auth/too-many-requests") return "Too many attempts. Please try again later.";
-    return "Login failed. Please try again.";
+  const isMountedRef = useRef(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [form, setForm] = useState({ email: "", password: "" });
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [showVerifyLink, setShowVerifyLink] = useState(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  function validate(): boolean {
+    const e: Record<string, string> = {};
+
+    const email = form.email.trim();
+    if (!email) e.email = "Enter your email";
+    else if (!EMAIL_PATTERN.test(email) || email.length > MAX_EMAIL)
+      e.email = "Enter a valid email";
+
+    if (!form.password) e.password = "Enter your password";
+    else if (form.password.length > MAX_PASSWORD)
+      e.password = `Must be ${MAX_PASSWORD} characters or fewer`;
+
+    setErrors(e);
+    return Object.keys(e).length === 0;
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    setError("");
+    if (submitting) return;
 
-    if (!form.email.trim() || !form.password) {
-      setError("Please enter your email and password.");
-      return;
-    }
+    setFormError(null);
+    setShowVerifyLink(false);
+    if (!validate()) return;
 
-    setLoading(true);
+    setSubmitting(true);
+    const email = form.email.trim().toLowerCase();
 
     try {
-      await signInWithEmailAndPassword(auth, form.email.trim(), form.password);
-      showToast("Welcome back!", "success");
-      navigate("/explore");
-    } catch (error) {
-      setError(getAuthErrorMessage(error));
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email,
+        password: form.password,
+      });
+
+      if (!isMountedRef.current) return;
+
+      if (error) {
+        console.error(
+          "StudentLogin: signInWithPassword failed —",
+          (error as { code?: string }).code ?? "no_code",
+          error.message,
+        );
+        const failure = classifyLoginError(error);
+        if (failure === "invalid") setFormError(MSG_INVALID);
+        else if (failure === "rate_limit") setFormError(MSG_RATE_LIMIT);
+        else if (failure === "unverified") {
+          setFormError(MSG_UNVERIFIED);
+          setShowVerifyLink(true);
+        } else setFormError(MSG_GENERIC);
+        return;
+      }
+
+      if (!data.session) {
+        console.error("StudentLogin: sign-in returned no session");
+        setFormError(MSG_GENERIC);
+        return;
+      }
+
+      navigate("/explore", { replace: true });
+    } catch (err) {
+      console.error("StudentLogin: unexpected error —", err);
+      if (isMountedRef.current) setFormError(MSG_GENERIC);
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) setSubmitting(false);
     }
   }
 
-  async function handleGoogleSignIn() {
-    setLoading(true);
-    setError("");
-
-    try {
-      const provider = new GoogleAuthProvider();
-      const result = await signInWithPopup(auth, provider);
-      const user = result.user;
-
-      if (!user.email) throw new Error("No email from Google account");
-
-      const studentSnap = await getDoc(doc(db, "students", user.uid));
-
-if (studentSnap.exists()) {
-  const data = studentSnap.data() as Record<string, unknown>;
-
-  if (data.course && data.university) {
-    showToast("Welcome back!", "success");
-    navigate("/explore");
-    return;
-  }
-
-  showToast("Let's finish setting up your profile", "success");
-  navigate("/student/onboarding");
-  return;
-}
-
-// New Google account — create student profile
-await setDoc(doc(db, "students", user.uid), {
-  uid: user.uid,
-  email: user.email,
-  fullName: user.displayName ?? "",
-  university: "",
-  course: "",
-  yearOfStudy: "",
-  bio: "",
-  skills: [],
-  languages: [],
-  phone: "",
-  portfolioUrl: "",
-  expectedGraduationYear: null,
-  photoUrl: user.photoURL ?? null,
-  featuredPhotoUrls: [],
-  emailVerified: user.emailVerified,
-  createdAt: serverTimestamp(),
-  updatedAt: serverTimestamp(),
-});
-
-showToast("Google sign-in successful", "success");
-navigate("/student/onboarding");
-    } catch (error) {
-      console.error("Google sign-in error:", error);
-      setError("Google sign-in failed. Please try again.");
-    } finally {
-      setLoading(false);
-    }
+  function handleGoogleSignIn() {
+    // TEMPORARY: the Google Cloud project behind this app's OAuth client is
+    // suspended, so the Google provider can't be enabled in Supabase yet.
+    // To re-enable later:
+    //   1. Supabase Dashboard → Authentication → Providers → Google → enable.
+    //   2. Replace this body with:
+    //        const { error } = await supabase.auth.signInWithOAuth({
+    //          provider: "google",
+    //          options: { redirectTo: `${window.location.origin}/explore` },
+    //        });
+    showToast(
+      "Google sign-in is temporarily unavailable. Please use email/password instead.",
+      "info",
+    );
   }
 
   return (
@@ -132,7 +166,7 @@ navigate("/student/onboarding");
             Welcome back, Student
           </p>
 
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+          <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
             <div>
               <label
                 htmlFor="student-email"
@@ -145,12 +179,16 @@ navigate("/student/onboarding");
                 name="email"
                 type="email"
                 autoComplete="email"
+                maxLength={MAX_EMAIL}
                 value={form.email}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
-                disabled={loading}
+                disabled={submitting}
                 className="block w-full px-4 py-2 text-gray-700 bg-white border border-gray-300 rounded-lg dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 focus:border-teal-500 focus:ring-opacity-40 dark:focus:border-teal-400 focus:outline-none focus:ring focus:ring-teal-300 transition-colors duration-200 disabled:opacity-60"
                 placeholder="you@students.uni.ac.tz"
               />
+              {errors.email && (
+                <p className="mt-1 text-xs text-red-500">{errors.email}</p>
+              )}
             </div>
 
             <div>
@@ -170,25 +208,50 @@ navigate("/student/onboarding");
                 name="password"
                 type="password"
                 autoComplete="current-password"
+                maxLength={MAX_PASSWORD}
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
-                disabled={loading}
+                disabled={submitting}
                 className="block w-full px-4 py-2 text-gray-700 bg-white border border-gray-300 rounded-lg dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 focus:border-teal-500 focus:ring-opacity-40 dark:focus:border-teal-400 focus:outline-none focus:ring focus:ring-teal-300 transition-colors duration-200 disabled:opacity-60"
                 placeholder="••••••••"
               />
+              {errors.password && (
+                <p className="mt-1 text-xs text-red-500">{errors.password}</p>
+              )}
             </div>
 
-            {error && (
-              <p className="text-sm text-red-500">{error}</p>
+            {formError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl bg-red-50 border border-red-200 px-4 py-3"
+              >
+                <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm text-red-600">{formError}</p>
+                  {showVerifyLink && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        navigate("/verify-email", {
+                          state: { email: form.email.trim().toLowerCase() },
+                        })
+                      }
+                      className="mt-1 text-sm text-teal-600 font-medium hover:underline"
+                    >
+                      Resend verification email
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
 
             <div className="mt-6">
               <button
                 type="submit"
-                disabled={loading}
+                disabled={submitting}
                 className="w-full px-6 py-3 text-sm font-medium tracking-wide text-white capitalize transition-colors duration-300 transform bg-teal-600 rounded-lg hover:bg-teal-700 focus:outline-none focus:ring focus:ring-teal-300 focus:ring-opacity-50 disabled:opacity-60 flex items-center justify-center gap-2"
               >
-                {loading ? (
+                {submitting ? (
                   <>
                     <Spinner className="w-4 h-4" /> Signing in...
                   </>
@@ -211,7 +274,7 @@ navigate("/student/onboarding");
           <button
             type="button"
             onClick={handleGoogleSignIn}
-            disabled={loading}
+            disabled={submitting}
             className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium border border-gray-300 rounded-lg text-gray-700 bg-white hover:bg-gray-50 transition-colors disabled:opacity-60"
           >
             <Chrome className="w-4 h-4" />

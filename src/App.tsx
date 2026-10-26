@@ -23,7 +23,6 @@ import { CompanyDashboard } from "@/pages/company/Dashboard";
 import { AdminLogin } from "@/pages/admin/Login";
 import { AdminDashboard } from "@/pages/admin/Dashboard";
 import { AdminCompanyReview } from "@/pages/admin/CompanyReview";
-import { AdminAddCompany } from "@/pages/admin/AddCompany";
 import { Explore } from "@/pages/student/Explore";
 import { StudentProfile } from "@/pages/student/Profile";
 import { InstitutionRegister } from "@/pages/institution/Register";
@@ -41,12 +40,12 @@ function FullScreenLoader() {
 }
 
 function SessionGuard({ children }: { children: ReactNode }) {
-  const { firebaseUser, role, loading, emailVerified } = useAuth();
+  const { user, role, loading, emailVerified } = useAuth();
   const location = useLocation();
   const path = location.pathname;
 
   if (loading) return <FullScreenLoader />;
-  if (!firebaseUser) return <>{children}</>;
+  if (!user) return <>{children}</>;
 
   if (role === "admin") {
     if (path === "/" || path === "/admin/login") {
@@ -106,11 +105,11 @@ function RequireRole({
   allowedRoles: Array<"student" | "company" | "university" | "admin">;
   children: ReactNode;
 }) {
-  const { firebaseUser, role, loading, emailVerified } = useAuth();
+  const { user, role, loading, emailVerified } = useAuth();
   const location = useLocation();
 
   if (loading) return <FullScreenLoader />;
-  if (!firebaseUser) return <Navigate to="/" replace state={{ from: location }} />;
+  if (!user) return <Navigate to="/" replace state={{ from: location }} />;
 
   if (!role) return <FullScreenLoader />;
 
@@ -224,15 +223,7 @@ function AnimatedRoutes() {
             </RequireRole>
           }
         />
-        <Route
-          path="/admin/add-company"
-          element={
-            <RequireRole allowedRoles={["admin"]}>
-              <PageWrapper><AdminAddCompany /></PageWrapper>
-            </RequireRole>
-          }
-        />
-
+        
         {/* Placeholder */}
         <Route
           path="/university/:id"

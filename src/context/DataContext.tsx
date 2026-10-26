@@ -1,12 +1,70 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
-import { collection, query, where, onSnapshot, doc, getDoc } from 'firebase/firestore';
-import { db } from '../lib/firebase';
-import { useAuth } from './authcontext.tsx';
+import { supabase } from '../lib/supabase';
+import { useAuth } from './AuthContext';
+
+export interface CompanySocials {
+  linkedin: string | null;
+  instagram: string | null;
+  x: string | null;
+  facebook: string | null;
+}
+
+export interface CompanyCoordinates {
+  lat: number;
+  lng: number;
+}
+
+export interface Company {
+  id: string;
+  company_name: string;
+  tagline: string | null;
+  description: string | null;
+  categories: string[];
+  address: string;
+  city: string | null;
+  region: string | null;
+  phone: string | null;
+  whatsapp: string | null;
+  contact_email: string;
+  website: string | null;
+  socials: CompanySocials;
+  eligible_years: string[];
+  preferred_programmes: string[];
+  extra_requirements: string | null;
+  application_method: 'office_visit' | 'email_whatsapp';
+  available_slots: number;
+  logo_url: string | null;
+  cover_url: string | null;
+  coordinates: CompanyCoordinates | null;
+  status: 'approved';
+}
+
+export interface University {
+  id: string;
+  university_name: string;
+  acronym: string | null;
+  tcu_registration_number: string;
+  university_type: 'Public' | 'Private';
+  year_established: number | null;
+  address: string;
+  po_box: string;
+  phone: string;
+  website: string;
+  coordinator_whatsapp: string | null;
+  logo_url: string | null;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  active: boolean;
+  order_index: number;
+}
 
 interface DataContextValue {
-  companies: Record<string, unknown>[];
-  universities: Record<string, unknown>[];
-  categories: Record<string, unknown>[];
+  companies: Company[];
+  universities: University[];
+  categories: Category[];
   savedCompanyIds: string[];
   appliedCompanyIds: string[];
   letterTemplate: string;
@@ -23,79 +81,211 @@ const DataContext = createContext<DataContextValue>({
   loading: true,
 });
 
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === 'string');
+}
+
+function asSocials(value: unknown): CompanySocials {
+  const empty: CompanySocials = {
+    linkedin: null,
+    instagram: null,
+    x: null,
+    facebook: null,
+  };
+  if (typeof value !== 'object' || value === null) return empty;
+  const v = value as Record<string, unknown>;
+  return {
+    linkedin: typeof v.linkedin === 'string' ? v.linkedin : null,
+    instagram: typeof v.instagram === 'string' ? v.instagram : null,
+    x: typeof v.x === 'string' ? v.x : null,
+    facebook: typeof v.facebook === 'string' ? v.facebook : null,
+  };
+}
+
+function asCoordinates(value: unknown): CompanyCoordinates | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.lat === 'number' && typeof v.lng === 'number') {
+    return { lat: v.lat, lng: v.lng };
+  }
+  return null;
+}
+
+interface RawCompanyRow {
+  id: string;
+  company_name: string;
+  tagline: string | null;
+  description: string | null;
+  categories: unknown;
+  address: string;
+  city: string | null;
+  region: string | null;
+  phone: string | null;
+  whatsapp: string | null;
+  contact_email: string;
+  website: string | null;
+  socials: unknown;
+  eligible_years: unknown;
+  preferred_programmes: unknown;
+  extra_requirements: string | null;
+  application_method: 'office_visit' | 'email_whatsapp';
+  available_slots: number;
+  logo_url: string | null;
+  cover_url: string | null;
+  coordinates: unknown;
+  status: string;
+}
+
+function mapCompanyRow(row: RawCompanyRow): Company {
+  return {
+    id: row.id,
+    company_name: row.company_name,
+    tagline: row.tagline,
+    description: row.description,
+    categories: asStringArray(row.categories),
+    address: row.address,
+    city: row.city,
+    region: row.region,
+    phone: row.phone,
+    whatsapp: row.whatsapp,
+    contact_email: row.contact_email,
+    website: row.website,
+    socials: asSocials(row.socials),
+    eligible_years: asStringArray(row.eligible_years),
+    preferred_programmes: asStringArray(row.preferred_programmes),
+    extra_requirements: row.extra_requirements,
+    application_method: row.application_method,
+    available_slots: row.available_slots,
+    logo_url: row.logo_url,
+    cover_url: row.cover_url,
+    coordinates: asCoordinates(row.coordinates),
+    status: 'approved',
+  };
+}
+
+const COMPANY_COLUMNS =
+  'id, company_name, tagline, description, categories, address, city, region, phone, whatsapp, contact_email, website, socials, eligible_years, preferred_programmes, extra_requirements, application_method, available_slots, logo_url, cover_url, coordinates, status';
+
+const UNIVERSITY_COLUMNS =
+  'id, university_name, acronym, tcu_registration_number, university_type, year_established, address, po_box, phone, website, coordinator_whatsapp, logo_url';
+
 export function DataProvider({ children }: { children: ReactNode }) {
-  const { firebaseUser, role } = useAuth();
-  const [companies, setCompanies] = useState<Record<string, unknown>[]>([]);
-  const [universities, setUniversities] = useState<Record<string, unknown>[]>([]);
-  const [categories, setCategories] = useState<Record<string, unknown>[]>([]);
+  const { user, role } = useAuth();
+  const [companies, setCompanies] = useState<Company[]>([]);
+  const [universities, setUniversities] = useState<University[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
   const [savedCompanyIds, setSavedCompanyIds] = useState<string[]>([]);
   const [appliedCompanyIds, setAppliedCompanyIds] = useState<string[]>([]);
   const [letterTemplate, setLetterTemplate] = useState('');
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const isAdmin = role === 'admin';
-    const q = isAdmin
-      ? collection(db, 'companies')
-      : query(collection(db, 'companies'), where('status', '==', 'approved'));
-    const unsub = onSnapshot(q, (snap) => {
-      setCompanies(snap.docs.map(d => ({ id: d.id, ...d.data() }) as Record<string, unknown>));
-    });
-    return unsub;
-  }, [role]);
+    const isMountedRef = { current: true };
 
-  useEffect(() => {
-    const isAdmin = role === 'admin';
-    const q = isAdmin
-      ? collection(db, 'universities')
-      : query(collection(db, 'universities'), where('status', '==', 'approved'));
-    const unsub = onSnapshot(q, (snap) => {
-      setUniversities(snap.docs.map(d => ({ id: d.id, ...d.data() }) as Record<string, unknown>));
-    });
-    return unsub;
-  }, [role]);
+    async function loadPublicData() {
+      const [companiesRes, universitiesRes, categoriesRes, settingsRes] =
+        await Promise.all([
+          supabase.from('companies').select(COMPANY_COLUMNS).eq('status', 'approved'),
+          supabase.from('universities').select(UNIVERSITY_COLUMNS).eq('status', 'approved'),
+          supabase
+            .from('categories')
+            .select('id, name, active, order_index')
+            .eq('active', true)
+            .order('order_index'),
+          supabase
+            .from('settings')
+            .select('value')
+            .eq('key', 'letter_template')
+            .maybeSingle(),
+        ]);
 
-  useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'categories'), (snap) => {
-      setCategories(snap.docs.map(d => ({ id: d.id, ...d.data() }) as Record<string, unknown>));
-    });
-    return unsub;
-  }, []);
+      if (!isMountedRef.current) return;
 
-  useEffect(() => {
-    getDoc(doc(db, 'settings', 'letterTemplate')).then((snap) => {
-      if (snap.exists()) {
-        const data = snap.data();
-        if (data && typeof data.template === 'string') {
-          setLetterTemplate(data.template);
-        }
+      if (companiesRes.error) {
+        console.error('DataContext: failed to load companies —', companiesRes.error.message);
+      } else {
+        setCompanies((companiesRes.data as RawCompanyRow[]).map(mapCompanyRow));
       }
-    });
+
+      if (universitiesRes.error) {
+        console.error('DataContext: failed to load universities —', universitiesRes.error.message);
+      } else {
+        setUniversities(universitiesRes.data as University[]);
+      }
+
+      if (categoriesRes.error) {
+        console.error('DataContext: failed to load categories —', categoriesRes.error.message);
+      } else {
+        setCategories(categoriesRes.data as Category[]);
+      }
+
+      if (settingsRes.error) {
+        console.error('DataContext: failed to load letter template —', settingsRes.error.message);
+      } else if (settingsRes.data) {
+        const value = settingsRes.data.value as Record<string, unknown>;
+        setLetterTemplate(typeof value.template === 'string' ? value.template : '');
+      }
+
+      setLoading(false);
+    }
+
+    loadPublicData();
+
+    return () => {
+      isMountedRef.current = false;
+    };
   }, []);
 
   useEffect(() => {
-    if (!firebaseUser || role !== 'student') {
-      setSavedCompanyIds([]);
-      setAppliedCompanyIds([]);
-      return;
-    }
-    const savedQ = query(collection(db, 'savedCompanies'), where('studentId', '==', firebaseUser.uid));
-    const unsubSaved = onSnapshot(savedQ, (snap) => {
-      setSavedCompanyIds(snap.docs.map(d => String(d.data().companyId)));
-    });
-    const appliedQ = query(collection(db, 'applications'), where('studentId', '==', firebaseUser.uid));
-    const unsubApplied = onSnapshot(appliedQ, (snap) => {
-      setAppliedCompanyIds(snap.docs.map(d => String(d.data().companyId)));
-    });
-    return () => { unsubSaved(); unsubApplied(); };
-  }, [firebaseUser, role]);
+    const isMountedRef = { current: true };
 
-  useEffect(() => {
-    setLoading(false);
-  }, [companies, universities, categories]);
+    async function loadStudentData() {
+      if (!user || role !== 'student') {
+        setSavedCompanyIds([]);
+        setAppliedCompanyIds([]);
+        return;
+      }
+
+      const [savedRes, appliedRes] = await Promise.all([
+        supabase.from('saved_companies').select('company_id').eq('student_id', user.id),
+        supabase.from('applications').select('company_id').eq('student_id', user.id),
+      ]);
+
+      if (!isMountedRef.current) return;
+
+      if (savedRes.error) {
+        console.error('DataContext: failed to load saved companies —', savedRes.error.message);
+      } else {
+        setSavedCompanyIds(savedRes.data.map((row) => row.company_id as string));
+      }
+
+      if (appliedRes.error) {
+        console.error('DataContext: failed to load applications —', appliedRes.error.message);
+      } else {
+        setAppliedCompanyIds(appliedRes.data.map((row) => row.company_id as string));
+      }
+    }
+
+    loadStudentData();
+
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, [user, role]);
 
   return (
-    <DataContext.Provider value={{ companies, universities, categories, savedCompanyIds, appliedCompanyIds, letterTemplate, loading }}>
+    <DataContext.Provider
+      value={{
+        companies,
+        universities,
+        categories,
+        savedCompanyIds,
+        appliedCompanyIds,
+        letterTemplate,
+        loading,
+      }}
+    >
       {children}
     </DataContext.Provider>
   );

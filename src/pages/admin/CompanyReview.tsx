@@ -1,23 +1,13 @@
-import { useEffect, useState } from "react";
-import { AnimatedModal } from "@/components/motion/AnimatedModal";
+import { useEffect, useState, type ComponentType } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { AnimatedModal } from "@/components/motion/AnimatedModal";
 import { AdminLayout } from "@/components/layout/AdminLayout";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Textarea } from "@/components/ui/Input";
-import { useData } from "@/context/DataContext";
 import { useAuth } from "@/context/AuthContext";
-import {
-  doc,
-  updateDoc,
-  deleteDoc,
-  onSnapshot,
-  serverTimestamp,
-  collection,
-  addDoc,
-} from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import { supabase } from "@/lib/supabase";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -39,138 +29,296 @@ import {
   Trash2,
 } from "lucide-react";
 
-type ChecklistItem = {
+interface Socials {
+  linkedin: string | null;
+  instagram: string | null;
+  x: string | null;
+  facebook: string | null;
+}
+
+interface Coordinates {
+  lat: number;
+  lng: number;
+}
+
+interface ChecklistItem {
   id: string;
   label: string;
-};
+}
 
-type CompanyView = {
+interface CompanyView {
   id: string;
   name: string;
-  tagline: string;
-  category: string;
-  description: string;
+  tagline: string | null;
+  categories: string[];
+  description: string | null;
   address: string;
-  city: string;
-  region: string;
-  poBox: string;
-  phone: string;
-  whatsapp: string;
+  poBox: string | null;
+  phone: string | null;
+  whatsapp: string | null;
   contactEmail: string;
   companyEmail: string;
-  website: string;
-  socials: {
-    linkedin?: string;
-    instagram?: string;
-    x?: string;
-    facebook?: string;
-  };
+  website: string | null;
+  socials: Socials;
+  coordinates: Coordinates | null;
   eligibleYears: string[];
   preferredProgrammes: string[];
-  extraRequirements: string;
+  extraRequirements: string | null;
   applicationMethod: string;
   availableSlots: number;
-  logoUrl: string;
-  coverUrl: string;
+  logoUrl: string | null;
+  coverUrl: string | null;
   status: string;
   authorisedRepConfirmed: boolean;
   registeredByAdmin: boolean;
   adminViewed: boolean;
-  logoColor: string;
-};
-
-function getString(value: unknown): string {
-  return typeof value === "string" ? value : "";
 }
 
-function getStringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.map((v) => String(v)) : [];
+interface RawCompanyRow {
+  id: string;
+  company_name: string;
+  tagline: string | null;
+  categories: unknown;
+  description: string | null;
+  address: string;
+  po_box: string | null;
+  phone: string | null;
+  whatsapp: string | null;
+  contact_email: string;
+  company_email: string;
+  website: string | null;
+  socials: unknown;
+  coordinates: unknown;
+  eligible_years: unknown;
+  preferred_programmes: unknown;
+  extra_requirements: string | null;
+  application_method: string;
+  available_slots: number;
+  logo_url: string | null;
+  cover_url: string | null;
+  status: string;
+  authorised_rep_confirmed: boolean;
+  registered_by_admin: boolean;
+  admin_viewed: boolean;
 }
 
-function normalizeCompany(doc: Record<string, unknown>): CompanyView {
-  const socialsRaw = doc.socials as Record<string, unknown> | undefined;
+const COMPANY_COLUMNS =
+  "id, company_name, tagline, categories, description, address, po_box, phone, whatsapp, contact_email, company_email, website, socials, coordinates, eligible_years, preferred_programmes, extra_requirements, application_method, available_slots, logo_url, cover_url, status, authorised_rep_confirmed, registered_by_admin, admin_viewed";
 
-  return {
-    id: getString(doc.id),
-    name: getString(doc.companyName ?? doc.name),
-    tagline: getString(doc.tagline),
-    category: getStringArray(doc.categories)[0] ?? "—",
-    description: getString(doc.description),
-    address: getString(doc.address),
-    city: getString(doc.address),
-    region: getString(doc.address),
-    poBox: getString(doc.poBox),
-    phone: getString(doc.phone),
-    whatsapp: getString(doc.whatsapp),
-    contactEmail: getString(doc.contactEmail),
-    companyEmail: getString(doc.companyEmail),
-    website: getString(doc.website),
-    socials: {
-      linkedin: socialsRaw ? getString(socialsRaw.linkedin) : undefined,
-      instagram: socialsRaw ? getString(socialsRaw.instagram) : undefined,
-      x: socialsRaw ? getString(socialsRaw.x) : undefined,
-      facebook: socialsRaw ? getString(socialsRaw.facebook) : undefined,
-    },
-    eligibleYears: getStringArray(doc.eligibleYears),
-    preferredProgrammes: getStringArray(doc.preferredProgrammes),
-    extraRequirements: getString(doc.extraRequirements),
-    applicationMethod: getString(doc.applicationMethod),
-    availableSlots: Number(doc.availableSlots ?? 0),
-    logoUrl: getString(doc.logoUrl),
-    coverUrl: getString(doc.coverUrl),
-    status: getString(doc.status),
-    authorisedRepConfirmed: Boolean(doc.authorisedRepConfirmed),
-    registeredByAdmin: Boolean(doc.registeredByAdmin),
-    adminViewed: Boolean(doc.adminViewed),
-    logoColor: "#0d9488",
+const MAX_REJECTION_REASON = 500;
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === "string");
+}
+
+function asSocials(value: unknown): Socials {
+  const empty: Socials = {
+    linkedin: null,
+    instagram: null,
+    x: null,
+    facebook: null,
   };
+  if (typeof value !== "object" || value === null) return empty;
+  const v = value as Record<string, unknown>;
+  return {
+    linkedin: typeof v.linkedin === "string" ? v.linkedin : null,
+    instagram: typeof v.instagram === "string" ? v.instagram : null,
+    x: typeof v.x === "string" ? v.x : null,
+    facebook: typeof v.facebook === "string" ? v.facebook : null,
+  };
+}
+
+function asCoordinates(value: unknown): Coordinates | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  return typeof v.lat === "number" && typeof v.lng === "number"
+    ? { lat: v.lat, lng: v.lng }
+    : null;
+}
+
+function mapCompanyRow(row: RawCompanyRow): CompanyView {
+  return {
+    id: row.id,
+    name: row.company_name,
+    tagline: row.tagline,
+    categories: asStringArray(row.categories),
+    description: row.description,
+    address: row.address,
+    poBox: row.po_box,
+    phone: row.phone,
+    whatsapp: row.whatsapp,
+    contactEmail: row.contact_email,
+    companyEmail: row.company_email,
+    website: row.website,
+    socials: asSocials(row.socials),
+    coordinates: asCoordinates(row.coordinates),
+    eligibleYears: asStringArray(row.eligible_years),
+    preferredProgrammes: asStringArray(row.preferred_programmes),
+    extraRequirements: row.extra_requirements,
+    applicationMethod: row.application_method,
+    availableSlots: row.available_slots,
+    logoUrl: row.logo_url,
+    coverUrl: row.cover_url,
+    status: row.status,
+    authorisedRepConfirmed: row.authorised_rep_confirmed,
+    registeredByAdmin: row.registered_by_admin,
+    adminViewed: row.admin_viewed,
+  };
+}
+
+function toSafeHttpUrl(input: string | null): string | null {
+  if (!input) return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const withProtocol = /^[a-z][a-z0-9+.-]*:/i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const url = new URL(withProtocol);
+    return url.protocol === "http:" || url.protocol === "https:"
+      ? withProtocol
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function statusBadgeVariant(status: string): "teal" | "amber" | "red" | "gray" {
+  if (status === "approved") return "teal";
+  if (status === "pending") return "amber";
+  if (status === "rejected" || status === "suspended") return "red";
+  return "gray";
+}
+
+function statusLabel(status: string): string {
+  if (status === "approved") return "Approved";
+  if (status === "pending") return "Pending";
+  if (status === "rejected") return "Rejected";
+  if (status === "suspended") return "Suspended";
+  return status;
+}
+
+interface RawSettingsValue {
+  items?: unknown;
+}
+
+function parseChecklist(value: unknown): ChecklistItem[] {
+  if (typeof value !== "object" || value === null) return [];
+  const items = (value as RawSettingsValue).items;
+  if (!Array.isArray(items)) return [];
+  const result: ChecklistItem[] = [];
+  for (const raw of items) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.id === "string" && typeof obj.label === "string") {
+      result.push({ id: obj.id, label: obj.label });
+    }
+  }
+  return result;
 }
 
 export function AdminCompanyReview() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { companies } = useData();
-  const { firebaseUser } = useAuth();
+  const { user } = useAuth();
+
+  const [company, setCompany] = useState<CompanyView | null>(null);
+  const [loadingCompany, setLoadingCompany] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [checklist, setChecklist] = useState<ChecklistItem[]>([]);
+
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [showApproveConfirm, setShowApproveConfirm] = useState(false);
   const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-
-  const companyDoc = companies.find((c) => c.id === id) as
-    | Record<string, unknown>
-    | undefined;
-  const company = companyDoc ? normalizeCompany(companyDoc) : null;
+  const [actionPending, setActionPending] = useState(false);
 
   useEffect(() => {
-    const unsub = onSnapshot(
-      doc(db, "settings", "approvalChecklist"),
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data();
-          const items = Array.isArray(data.items)
-            ? data.items.map((item: unknown) => {
-                const obj = item as Record<string, unknown>;
-                return {
-                  id: getString(obj.id),
-                  label: getString(obj.label ?? obj.text),
-                };
-              })
-            : [];
-          setChecklist(items);
-        } else {
-          setChecklist([]);
-        }
-      },
-      () => setChecklist([])
-    );
-    return unsub;
+    if (!id) return;
+    let cancelled = false;
+    setLoadingCompany(true);
+    setLoadError(false);
+
+    async function loadCompany(companyId: string) {
+      const { data, error } = await supabase
+        .from("companies")
+        .select(COMPANY_COLUMNS)
+        .eq("id", companyId)
+        .maybeSingle();
+
+      if (cancelled) return;
+
+      if (error) {
+        console.error("AdminCompanyReview: failed to load company —", error.message);
+        setLoadError(true);
+      } else if (data) {
+        setCompany(mapCompanyRow(data as RawCompanyRow));
+      }
+      setLoadingCompany(false);
+    }
+
+    loadCompany(id);
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadChecklist() {
+      const { data, error } = await supabase
+        .from("settings")
+        .select("value")
+        .eq("key", "approval_checklist")
+        .maybeSingle();
+
+      if (cancelled) return;
+
+      if (error) {
+        console.error("AdminCompanyReview: failed to load checklist —", error.message);
+        setChecklist([]);
+        return;
+      }
+      setChecklist(data ? parseChecklist(data.value) : []);
+    }
+
+    loadChecklist();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  if (!company) {
+  if (loadingCompany) {
+    return (
+      <AdminLayout>
+        <div className="max-w-4xl mx-auto px-4 py-16 text-center">
+          <p className="text-sm text-gray-500">Loading…</p>
+        </div>
+      </AdminLayout>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <AdminLayout>
+        <div className="max-w-4xl mx-auto px-4 py-16 text-center">
+          <p className="text-sm text-gray-500 mb-4">
+            Couldn't load this company. Please refresh and try again.
+          </p>
+          <Button size="sm" onClick={() => navigate("/admin/dashboard")}>
+            Back to dashboard
+          </Button>
+        </div>
+      </AdminLayout>
+    );
+  }
+
+  if (!company || !id) {
     return (
       <AdminLayout>
         <div className="max-w-4xl mx-auto px-4 py-16 text-center">
@@ -183,75 +331,121 @@ export function AdminCompanyReview() {
     );
   }
 
-  const fullAddress = `${company.address}`;
+  // Capture non-null values for use inside async closures below,
+  // since TypeScript drops narrowing inside nested functions.
+  const currentCompany = company;
+  const currentId = id;
+
   const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-    fullAddress
+    currentCompany.address,
   )}`;
-  const whatsappNumber = company.whatsapp.replace(/\D/g, "");
-  const whatsappUrl = whatsappNumber ? `https://wa.me/${whatsappNumber}` : null;
-  const emailUrl = `mailto:${company.contactEmail || company.companyEmail}`;
-  const websiteUrl = company.website?.startsWith("http")
-    ? company.website
-    : `https://${company.website}`;
+  const whatsappUrl = currentCompany.whatsapp
+    ? `https://wa.me/${currentCompany.whatsapp}`
+    : null;
+  const emailAddress = currentCompany.contactEmail || currentCompany.companyEmail;
+  const emailUrl = emailAddress ? `mailto:${emailAddress}` : null;
+  const websiteUrl = toSafeHttpUrl(currentCompany.website);
+  const linkedinUrl = toSafeHttpUrl(currentCompany.socials.linkedin);
+  const instagramUrl = toSafeHttpUrl(currentCompany.socials.instagram);
+  const twitterUrl = toSafeHttpUrl(currentCompany.socials.x);
+  const facebookUrl = toSafeHttpUrl(currentCompany.socials.facebook);
+  const hasSocials = Boolean(
+    linkedinUrl || instagramUrl || twitterUrl || facebookUrl,
+  );
 
   const allChecked =
     checklist.length > 0 && checklist.every((item) => checked[item.id]);
 
-  async function logAction(action: string, companyName: string, details?: string) {
-    if (!firebaseUser) return;
-    try {
-      await addDoc(collection(db, "activityLogs"), {
-        action,
-        companyId: id,
-        companyName,
-        adminEmail: firebaseUser.email ?? "unknown",
-        adminUid: firebaseUser.uid,
-        details: details ?? null,
-        timestamp: serverTimestamp(),
-      });
-    } catch (error) {
-      console.error("Failed to log action:", error);
+  async function logAction(action: string, targetName: string, notes?: string) {
+    if (!user || !currentId) return;
+    const { error } = await supabase.from("activity_logs").insert({
+      admin_id: user.id,
+      admin_email: user.email ?? "unknown",
+      action,
+      target_id: currentId,
+      target_type: "company",
+      target_name: targetName,
+      notes: notes ?? null,
+    });
+    if (error) {
+      console.error("AdminCompanyReview: activity log failed —", error.message);
     }
   }
 
+  async function runUpdate(
+    updates: Record<string, unknown>,
+    action: string,
+    notes?: string,
+  ): Promise<boolean> {
+    setActionPending(true);
+    const { data, error } = await supabase
+      .from("companies")
+      .update(updates)
+      .eq("id", currentId)
+      .select("id");
+    setActionPending(false);
+
+    if (error || !data || data.length === 0) {
+      console.error(
+        `AdminCompanyReview: ${action} failed —`,
+        error?.message ?? "no row matched (blocked by RLS or already removed)",
+      );
+      return false;
+    }
+
+    await logAction(action, currentCompany.name, notes);
+    return true;
+  }
+
   async function handleApprove() {
-    if (!id || !company) return;
-    await updateDoc(doc(db, "companies", id), {
-      status: "approved",
-      adminViewed: true,
-      approvedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await logAction("approved", company.name);
-    navigate("/admin/dashboard");
+    const ok = await runUpdate(
+      {
+        status: "approved",
+        admin_viewed: true,
+        approved_at: new Date().toISOString(),
+      },
+      "approved",
+    );
+    setShowApproveConfirm(false);
+    if (ok) navigate("/admin/dashboard");
   }
 
   async function handleReject() {
-    if (!rejectReason.trim() || !id || !company) return;
-    await updateDoc(doc(db, "companies", id), {
-      status: "rejected",
-      rejectionReason: rejectReason,
-      adminViewed: true,
-      updatedAt: serverTimestamp(),
-    });
-    await logAction("rejected", company.name, rejectReason);
-    navigate("/admin/dashboard");
+    const reason = rejectReason.trim();
+    if (!reason) return;
+    const ok = await runUpdate(
+      { status: "rejected", rejection_reason: reason, admin_viewed: true },
+      "rejected",
+      reason,
+    );
+    if (ok) navigate("/admin/dashboard");
   }
 
   async function handleSuspend() {
-    if (!id || !company) return;
-    await updateDoc(doc(db, "companies", id), {
-      status: "suspended",
-      updatedAt: serverTimestamp(),
-    });
-    await logAction("suspended", company.name);
-    navigate("/admin/dashboard");
+    const ok = await runUpdate({ status: "suspended" }, "suspended");
+    setShowSuspendConfirm(false);
+    if (ok) navigate("/admin/dashboard");
   }
 
   async function handleDelete() {
-    if (!id || !company) return;
-    await deleteDoc(doc(db, "companies", id));
-    await logAction("deleted", company.name);
+    setActionPending(true);
+    const { data, error } = await supabase
+      .from("companies")
+      .delete()
+      .eq("id", currentId)
+      .select("id");
+    setActionPending(false);
+    setShowDeleteConfirm(false);
+
+    if (error || !data || data.length === 0) {
+      console.error(
+        "AdminCompanyReview: delete failed —",
+        error?.message ?? "no row matched (blocked by RLS or already removed)",
+      );
+      return;
+    }
+
+    await logAction("deleted", currentCompany.name);
     navigate("/admin/dashboard");
   }
 
@@ -265,31 +459,33 @@ export function AdminCompanyReview() {
           <ArrowLeft className="w-4 h-4" /> Back to dashboard
         </button>
 
-        {/* Header */}
         <div className="flex items-start gap-4 mb-6">
-          {company.logoUrl ? (
+          {currentCompany.logoUrl ? (
             <img
-              src={company.logoUrl}
+              src={currentCompany.logoUrl}
               alt=""
               className="w-14 h-14 rounded-xl object-cover shrink-0"
             />
           ) : (
             <div className="w-14 h-14 rounded-xl flex items-center justify-center text-white text-xl font-bold shrink-0 bg-teal-600">
-              {company.name.charAt(0)}
+              {currentCompany.name.charAt(0).toUpperCase()}
             </div>
           )}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-2xl font-bold text-gray-900">
-                {company.name}
+                {currentCompany.name}
               </h1>
-              <Badge variant="amber">Pending</Badge>
+              <Badge variant={statusBadgeVariant(currentCompany.status)}>
+                {statusLabel(currentCompany.status)}
+              </Badge>
             </div>
-            <p className="text-sm text-gray-500 mt-0.5">{company.tagline}</p>
+            <p className="text-sm text-gray-500 mt-0.5">
+              {currentCompany.tagline || "Not set"}
+            </p>
           </div>
         </div>
 
-        {/* Contact actions */}
         <div className="flex flex-wrap gap-2 mb-6">
           <a href={mapsUrl} target="_blank" rel="noopener noreferrer">
             <Button size="sm" variant="outline">
@@ -303,12 +499,14 @@ export function AdminCompanyReview() {
               </Button>
             </a>
           )}
-          <a href={emailUrl}>
-            <Button size="sm" variant="outline">
-              <Mail className="w-4 h-4" /> Email
-            </Button>
-          </a>
-          {company.website && (
+          {emailUrl && (
+            <a href={emailUrl}>
+              <Button size="sm" variant="outline">
+                <Mail className="w-4 h-4" /> Email
+              </Button>
+            </a>
+          )}
+          {websiteUrl && (
             <a href={websiteUrl} target="_blank" rel="noopener noreferrer">
               <Button size="sm" variant="outline">
                 <Globe className="w-4 h-4" /> Website
@@ -318,7 +516,6 @@ export function AdminCompanyReview() {
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Main details */}
           <div className="lg:col-span-2 space-y-6">
             <Card className="p-6">
               <h2 className="text-base font-semibold text-gray-900 mb-3 flex items-center gap-2">
@@ -326,21 +523,28 @@ export function AdminCompanyReview() {
                 Company overview
               </h2>
               <p className="text-sm text-gray-600 leading-relaxed mb-4">
-                {company.description}
+                {currentCompany.description || "Not set"}
               </p>
               <div className="grid grid-cols-2 gap-3 text-sm">
-                <Detail label="Category" value={company.category} />
+                <Detail
+                  label="Categories"
+                  value={
+                    currentCompany.categories.length > 0
+                      ? currentCompany.categories.join(", ")
+                      : "Not set"
+                  }
+                />
                 <Detail
                   label="Authorised rep confirmed"
-                  value={company.authorisedRepConfirmed ? "Yes" : "No"}
+                  value={currentCompany.authorisedRepConfirmed ? "Yes" : "No"}
                 />
                 <Detail
                   label="Registered by admin"
-                  value={company.registeredByAdmin ? "Yes" : "No"}
+                  value={currentCompany.registeredByAdmin ? "Yes" : "No"}
                 />
                 <Detail
                   label="Positions available"
-                  value={String(company.availableSlots)}
+                  value={String(currentCompany.availableSlots)}
                 />
               </div>
             </Card>
@@ -351,61 +555,65 @@ export function AdminCompanyReview() {
                 Location & contact
               </h2>
               <div className="space-y-2 text-sm">
-                <ContactRow icon={MapPin} label="Address" value={fullAddress} />
-                {company.poBox && (
-                  <ContactRow icon={Mail} label="P.O. Box" value={company.poBox} />
-                )}
-                {company.phone && (
-                  <ContactRow icon={Phone} label="Phone" value={company.phone} />
-                )}
-                {company.whatsapp && (
-                  <ContactRow
-                    icon={MessageCircle}
-                    label="WhatsApp"
-                    value={company.whatsapp}
-                    href={whatsappUrl ?? undefined}
-                  />
-                )}
+                <ContactRow
+                  icon={MapPin}
+                  label="Address"
+                  value={currentCompany.address}
+                />
+                <ContactRow
+                  icon={Mail}
+                  label="P.O. Box"
+                  value={currentCompany.poBox ?? "Not set"}
+                />
+                <ContactRow
+                  icon={Phone}
+                  label="Phone"
+                  value={currentCompany.phone ?? "Not set"}
+                />
+                <ContactRow
+                  icon={MessageCircle}
+                  label="WhatsApp"
+                  value={currentCompany.whatsapp ?? "Not set"}
+                  href={whatsappUrl ?? undefined}
+                />
                 <ContactRow
                   icon={Mail}
                   label="Contact Email"
-                  value={company.contactEmail || company.companyEmail}
-                  href={emailUrl}
+                  value={emailAddress || "Not set"}
+                  href={emailUrl ?? undefined}
                 />
-                {company.website && (
-                  <ContactRow
-                    icon={Globe}
-                    label="Website"
-                    value={company.website}
-                    href={websiteUrl}
-                  />
-                )}
+                <ContactRow
+                  icon={Globe}
+                  label="Website"
+                  value={currentCompany.website ?? "Not set"}
+                  href={websiteUrl ?? undefined}
+                />
+                <ContactRow
+                  icon={MapPin}
+                  label="Coordinates"
+                  value={
+                    currentCompany.coordinates
+                      ? `${currentCompany.coordinates.lat}, ${currentCompany.coordinates.lng}`
+                      : "Not set"
+                  }
+                />
               </div>
             </Card>
 
-            {/* Social links */}
-            {company.socials &&
-              (company.socials.linkedin ||
-                company.socials.x ||
-                company.socials.instagram ||
-                company.socials.facebook) && (
+            {hasSocials && (
               <Card className="p-6">
                 <h2 className="text-base font-semibold text-gray-900 mb-3 flex items-center gap-2">
                   <Globe className="w-4 h-4 text-teal-600" />
                   Social media links
                 </h2>
                 <div className="flex flex-wrap gap-3">
-                  {company.socials.linkedin && (
-                    <SocialLink href={company.socials.linkedin} Icon={Linkedin} />
+                  {linkedinUrl && <SocialLink href={linkedinUrl} Icon={Linkedin} />}
+                  {twitterUrl && <SocialLink href={twitterUrl} Icon={Twitter} />}
+                  {instagramUrl && (
+                    <SocialLink href={instagramUrl} Icon={Instagram} />
                   )}
-                  {company.socials.x && (
-                    <SocialLink href={company.socials.x} Icon={Twitter} />
-                  )}
-                  {company.socials.instagram && (
-                    <SocialLink href={company.socials.instagram} Icon={Instagram} />
-                  )}
-                  {company.socials.facebook && (
-                    <SocialLink href={company.socials.facebook} Icon={Facebook} />
+                  {facebookUrl && (
+                    <SocialLink href={facebookUrl} Icon={Facebook} />
                   )}
                 </div>
               </Card>
@@ -421,8 +629,8 @@ export function AdminCompanyReview() {
                   Eligible years
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {company.eligibleYears.length > 0 ? (
-                    company.eligibleYears.map((y) => (
+                  {currentCompany.eligibleYears.length > 0 ? (
+                    currentCompany.eligibleYears.map((y) => (
                       <Badge key={y} variant="teal">
                         {y}
                       </Badge>
@@ -437,8 +645,8 @@ export function AdminCompanyReview() {
                   Preferred programmes
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {company.preferredProgrammes.length > 0 ? (
-                    company.preferredProgrammes.map((p) => (
+                  {currentCompany.preferredProgrammes.length > 0 ? (
+                    currentCompany.preferredProgrammes.map((p) => (
                       <Badge key={p} variant="gray">
                         {p}
                       </Badge>
@@ -448,14 +656,14 @@ export function AdminCompanyReview() {
                   )}
                 </div>
               </div>
-              {company.extraRequirements && (
-                <div>
-                  <p className="text-xs font-medium text-gray-400 uppercase tracking-wide mb-2">
-                    Extra requirements
-                  </p>
-                  <p className="text-sm text-gray-600">{company.extraRequirements}</p>
-                </div>
-              )}
+              <div>
+                <p className="text-xs font-medium text-gray-400 uppercase tracking-wide mb-2">
+                  Extra requirements
+                </p>
+                <p className="text-sm text-gray-600">
+                  {currentCompany.extraRequirements || "Not set"}
+                </p>
+              </div>
             </Card>
 
             <Card className="p-6">
@@ -464,16 +672,15 @@ export function AdminCompanyReview() {
                 Application method
               </h2>
               <p className="text-sm text-gray-700">
-                {company.applicationMethod === "email_whatsapp"
+                {currentCompany.applicationMethod === "email_whatsapp"
                   ? "Email or WhatsApp a scanned copy"
-                  : company.applicationMethod === "office_visit"
+                  : currentCompany.applicationMethod === "office_visit"
                     ? "Drop off a hard-copy letter at our office"
                     : "Not specified"}
               </p>
             </Card>
           </div>
 
-          {/* Sidebar: checklist + actions */}
           <div className="space-y-6">
             <Card className="p-5">
               <h2 className="text-base font-semibold text-gray-900 mb-1 flex items-center gap-2">
@@ -526,6 +733,7 @@ export function AdminCompanyReview() {
                 <div className="space-y-2">
                   <Button
                     className="w-full"
+                    disabled={actionPending}
                     onClick={() => {
                       if (allChecked) {
                         handleApprove();
@@ -539,15 +747,17 @@ export function AdminCompanyReview() {
                   <Button
                     variant="outline"
                     className="w-full text-red-600 border-red-200 hover:bg-red-50"
+                    disabled={actionPending}
                     onClick={() => setRejecting(true)}
                   >
                     <XCircle className="w-4 h-4" /> Reject
                   </Button>
 
-                  {company.status === "approved" && (
+                  {currentCompany.status === "approved" && (
                     <Button
                       variant="outline"
                       className="w-full text-amber-600 border-amber-200 hover:bg-amber-50"
+                      disabled={actionPending}
                       onClick={() => setShowSuspendConfirm(true)}
                     >
                       <AlertTriangle className="w-4 h-4" /> Suspend / Unapprove
@@ -557,6 +767,7 @@ export function AdminCompanyReview() {
                   <Button
                     variant="outline"
                     className="w-full text-gray-600 border-gray-200 hover:bg-gray-50"
+                    disabled={actionPending}
                     onClick={() => setShowDeleteConfirm(true)}
                   >
                     <Trash2 className="w-4 h-4" /> Delete Company
@@ -569,6 +780,7 @@ export function AdminCompanyReview() {
                     name="rejectReason"
                     placeholder="e.g. Missing business registration document..."
                     rows={3}
+                    maxLength={MAX_REJECTION_REASON}
                     value={rejectReason}
                     onChange={(e) => setRejectReason(e.target.value)}
                   />
@@ -577,6 +789,7 @@ export function AdminCompanyReview() {
                       size="sm"
                       variant="ghost"
                       className="flex-1"
+                      disabled={actionPending}
                       onClick={() => {
                         setRejecting(false);
                         setRejectReason("");
@@ -588,7 +801,7 @@ export function AdminCompanyReview() {
                       size="sm"
                       className="flex-1 bg-red-600 hover:bg-red-700"
                       onClick={handleReject}
-                      disabled={!rejectReason.trim()}
+                      disabled={actionPending || !rejectReason.trim()}
                     >
                       Confirm
                     </Button>
@@ -601,111 +814,121 @@ export function AdminCompanyReview() {
       </div>
 
       {/* Approve confirmation modal */}
-      {showApproveConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
-          <Card className="p-6 max-w-sm w-full">
-            <div className="flex items-start gap-3 mb-4">
-              <div className="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5 text-amber-600" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-gray-900 mb-1">
-                  Approve anyway?
-                </h3>
-                <p className="text-sm text-gray-500">
-                  Not all checklist items are confirmed. Approve anyway?
-                </p>
-              </div>
+      <AnimatedModal
+        isOpen={showApproveConfirm}
+        onClose={() => setShowApproveConfirm(false)}
+      >
+        <div className="p-6">
+          <div className="flex items-start gap-3 mb-4">
+            <div className="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5 text-amber-600" />
             </div>
-            <div className="flex gap-2">
-              <Button
-                variant="ghost"
-                className="flex-1"
-                onClick={() => setShowApproveConfirm(false)}
-              >
-                Cancel
-              </Button>
-              <Button className="flex-1" onClick={handleApprove}>
-                Approve anyway
-              </Button>
+            <div>
+              <h3 className="font-semibold text-gray-900 mb-1">Approve anyway?</h3>
+              <p className="text-sm text-gray-500">
+                Not all checklist items are confirmed. Approve anyway?
+              </p>
             </div>
-          </Card>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              variant="ghost"
+              className="flex-1"
+              disabled={actionPending}
+              onClick={() => setShowApproveConfirm(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="flex-1"
+              onClick={handleApprove}
+              disabled={actionPending}
+            >
+              Approve anyway
+            </Button>
+          </div>
         </div>
-      )}
+      </AnimatedModal>
 
-      {/* Suspend confirm dialog */}
-      {showSuspendConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
-          <Card className="p-6 max-w-sm w-full">
-            <div className="flex items-start gap-3 mb-4">
-              <div className="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5 text-amber-600" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-gray-900 mb-1">
-                  Suspend company?
-                </h3>
-                <p className="text-sm text-gray-500">
-                  This will remove the company from student browse results. You
-                  can re-approve later.
-                </p>
-              </div>
+      {/* Suspend confirmation modal */}
+      <AnimatedModal
+        isOpen={showSuspendConfirm}
+        onClose={() => setShowSuspendConfirm(false)}
+      >
+        <div className="p-6">
+          <div className="flex items-start gap-3 mb-4">
+            <div className="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-5 h-5 text-amber-600" />
             </div>
-            <div className="flex gap-2">
-              <Button
-                variant="ghost"
-                className="flex-1"
-                onClick={() => setShowSuspendConfirm(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                className="flex-1 bg-amber-600 hover:bg-amber-700"
-                onClick={handleSuspend}
-              >
-                Suspend
-              </Button>
+            <div>
+              <h3 className="font-semibold text-gray-900 mb-1">
+                Suspend company?
+              </h3>
+              <p className="text-sm text-gray-500">
+                This will remove the company from student browse results. You
+                can re-approve later.
+              </p>
             </div>
-          </Card>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              variant="ghost"
+              className="flex-1"
+              disabled={actionPending}
+              onClick={() => setShowSuspendConfirm(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="flex-1 bg-amber-600 hover:bg-amber-700"
+              onClick={handleSuspend}
+              disabled={actionPending}
+            >
+              Suspend
+            </Button>
+          </div>
         </div>
-      )}
+      </AnimatedModal>
 
-      {/* Delete confirm dialog */}
-      {showDeleteConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
-          <Card className="p-6 max-w-sm w-full">
-            <div className="flex items-start gap-3 mb-4">
-              <div className="w-10 h-10 rounded-full bg-red-50 flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5 text-red-500" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-gray-900 mb-1">
-                  Delete company permanently?
-                </h3>
-                <p className="text-sm text-gray-500">
-                  This action cannot be undone. The company profile and any
-                  associated data will be removed.
-                </p>
-              </div>
+      {/* Delete confirmation modal */}
+      <AnimatedModal
+        isOpen={showDeleteConfirm}
+        onClose={() => setShowDeleteConfirm(false)}
+      >
+        <div className="p-6">
+          <div className="flex items-start gap-3 mb-4">
+            <div className="w-10 h-10 rounded-full bg-red-50 flex items-center justify-center shrink-0">
+              <Trash2 className="w-5 h-5 text-red-500" />
             </div>
-            <div className="flex gap-2">
-              <Button
-                variant="ghost"
-                className="flex-1"
-                onClick={() => setShowDeleteConfirm(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                className="flex-1 bg-red-600 hover:bg-red-700"
-                onClick={handleDelete}
-              >
-                Delete
-              </Button>
+            <div>
+              <h3 className="font-semibold text-gray-900 mb-1">
+                Delete company permanently?
+              </h3>
+              <p className="text-sm text-gray-500">
+                This action cannot be undone. The company profile and any
+                associated data will be removed.
+              </p>
             </div>
-          </Card>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              variant="ghost"
+              className="flex-1"
+              disabled={actionPending}
+              onClick={() => setShowDeleteConfirm(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="flex-1 bg-red-600 hover:bg-red-700"
+              onClick={handleDelete}
+              disabled={actionPending}
+            >
+              Delete
+            </Button>
+          </div>
         </div>
-      )}
+      </AnimatedModal>
     </AdminLayout>
   );
 }
@@ -725,7 +948,7 @@ function ContactRow({
   value,
   href,
 }: {
-  icon: React.ComponentType<{ className?: string }>;
+  icon: ComponentType<{ className?: string }>;
   label: string;
   value: string;
   href?: string;
@@ -757,7 +980,7 @@ function SocialLink({
   Icon,
 }: {
   href: string;
-  Icon: React.ComponentType<{ className?: string }>;
+  Icon: ComponentType<{ className?: string }>;
 }) {
   return (
     <a

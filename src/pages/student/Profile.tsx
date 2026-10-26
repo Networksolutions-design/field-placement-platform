@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ComponentType } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ComponentType,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import {
   GraduationCap,
@@ -20,52 +26,120 @@ import { StudentLayout } from "@/components/layout/StudentLayout";
 import { useApp } from "@/context/AppContext";
 import { useAuth } from "@/context/AuthContext";
 import { useData } from "@/context/DataContext";
-import {
-  doc,
-  onSnapshot,
-  updateDoc,
-  serverTimestamp,
-  collection,
-  query,
-  where,
-  orderBy,
-} from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import { signOut } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { supabase } from "@/lib/supabase";
 
 const GRAD_YEARS = ["2026", "2027", "2028", "2029", "2030"];
 
-type StudentProfileData = {
-  fullName?: string;
-  university?: string;
-  course?: string;
-  yearOfStudy?: string;
-  bio?: string;
-  skills?: string[];
-  languages?: string[];
-  phone?: string;
-  portfolioUrl?: string;
-  expectedGraduationYear?: string;
-  photoUrl?: string | null;
-  featuredPhotoUrls?: string[];
-};
+const MAX_BIO = 1000;
+const MAX_SKILLS = 30;
+const MAX_LANGUAGES = 10;
+const MAX_TAG_LENGTH = 40;
+const MAX_URL_LENGTH = 300;
+const PHONE_PATTERN = /^[0-9+()\-\s]{0,20}$/;
 
-type ApplicationItem = {
-  id: string;
+const STUDENT_COLUMNS =
+  "full_name, university, course, year_of_study, bio, skills, languages, phone, portfolio_url, expected_graduation_year, photo_url, featured_photo_urls";
+
+interface StudentProfileData {
+  full_name: string;
+  university: string;
+  course: string;
+  year_of_study: string;
+  bio: string | null;
+  skills: string[];
+  languages: string[];
+  phone: string | null;
+  portfolio_url: string | null;
+  expected_graduation_year: number | null;
+  photo_url: string | null;
+  featured_photo_urls: string[];
+}
+
+interface RawStudentRow {
+  full_name: string;
+  university: string;
+  course: string;
+  year_of_study: string;
+  bio: string | null;
+  skills: unknown;
+  languages: unknown;
+  phone: string | null;
+  portfolio_url: string | null;
+  expected_graduation_year: number | null;
+  photo_url: string | null;
+  featured_photo_urls: unknown;
+}
+
+type EditableFields = Pick<
+  StudentProfileData,
+  | "bio"
+  | "phone"
+  | "portfolio_url"
+  | "expected_graduation_year"
+  | "skills"
+  | "languages"
+>;
+
+interface ApplicationItem {
   companyId: string;
   appliedAt: string;
-};
+}
+
+interface RawApplicationRow {
+  company_id: string;
+  applied_at: string;
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === "string");
+}
+
+function mapStudentRow(row: RawStudentRow): StudentProfileData {
+  return {
+    full_name: row.full_name,
+    university: row.university,
+    course: row.course,
+    year_of_study: row.year_of_study,
+    bio: row.bio,
+    skills: asStringArray(row.skills),
+    languages: asStringArray(row.languages),
+    phone: row.phone,
+    portfolio_url: row.portfolio_url,
+    expected_graduation_year: row.expected_graduation_year,
+    photo_url: row.photo_url,
+    featured_photo_urls: asStringArray(row.featured_photo_urls),
+  };
+}
+
+function toSafeHttpUrl(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH) return null;
+  const withProtocol = /^[a-z][a-z0-9+.-]*:/i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const url = new URL(withProtocol);
+    return url.protocol === "http:" || url.protocol === "https:"
+      ? withProtocol
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export function StudentProfile() {
   const navigate = useNavigate();
   const { showToast } = useApp();
-  const { firebaseUser, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, signOut } = useAuth();
   const { companies } = useData();
+
+  const userId = user?.id ?? null;
 
   const [profile, setProfile] = useState<StudentProfileData | null>(null);
   const [applications, setApplications] = useState<ApplicationItem[]>([]);
   const [loadingProfile, setLoadingProfile] = useState(true);
+  const [profileError, setProfileError] = useState(false);
 
   const photoInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -73,55 +147,90 @@ export function StudentProfile() {
   const [aboutDraft, setAboutDraft] = useState("");
   const [skillInput, setSkillInput] = useState("");
   const [languageInput, setLanguageInput] = useState("");
+  const [phoneDraft, setPhoneDraft] = useState("");
+  const [portfolioDraft, setPortfolioDraft] = useState("");
 
   useEffect(() => {
-    if (!firebaseUser) {
+    if (!userId) {
       setProfile(null);
       setLoadingProfile(false);
       return;
     }
 
+    let cancelled = false;
     setLoadingProfile(true);
-    const unsub = onSnapshot(
-      doc(db, "students", firebaseUser.uid),
-      (snap) => {
-        if (snap.exists()) {
-          setProfile(snap.data() as StudentProfileData);
-        } else {
-          setProfile(null);
-        }
-        setLoadingProfile(false);
-      },
-      (error) => {
-        console.error("Profile load error:", error);
-        setLoadingProfile(false);
-      }
-    );
+    setProfileError(false);
 
-    return unsub;
-  }, [firebaseUser]);
+    async function loadProfile(id: string) {
+      const { data, error } = await supabase
+        .from("students")
+        .select(STUDENT_COLUMNS)
+        .eq("id", id)
+        .maybeSingle();
+
+      if (cancelled) return;
+
+      if (error) {
+        console.error("StudentProfile: failed to load profile —", error.message);
+        setProfileError(true);
+        setProfile(null);
+      } else if (data) {
+        const mapped = mapStudentRow(data as RawStudentRow);
+        setProfile(mapped);
+        setPhoneDraft(mapped.phone ?? "");
+        setPortfolioDraft(mapped.portfolio_url ?? "");
+      } else {
+        setProfile(null);
+      }
+      setLoadingProfile(false);
+    }
+
+    loadProfile(userId);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!userId) {
+      setApplications([]);
+      return;
+    }
 
-    const q = query(
-      collection(db, "applications"),
-      where("studentId", "==", firebaseUser.uid),
-      orderBy("appliedAt", "desc")
-    );
+    let cancelled = false;
 
-    const unsub = onSnapshot(q, (snap) => {
-      const apps = snap.docs.map((d) => ({
-        id: d.id,
-        companyId: d.data().companyId as string,
-        appliedAt:
-          d.data().appliedAt?.toDate?.()?.toLocaleDateString() ?? "Unknown date",
-      }));
-      setApplications(apps);
-    });
+    async function loadApplications(id: string) {
+      const { data, error } = await supabase
+        .from("applications")
+        .select("company_id, applied_at")
+        .eq("student_id", id)
+        .order("applied_at", { ascending: false });
 
-    return unsub;
-  }, [firebaseUser]);
+      if (cancelled) return;
+
+      if (error) {
+        console.error(
+          "StudentProfile: failed to load applications —",
+          error.message,
+        );
+        return;
+      }
+
+      setApplications(
+        (data as RawApplicationRow[]).map((row) => ({
+          companyId: row.company_id,
+          appliedAt: new Date(row.applied_at).toLocaleDateString(),
+        })),
+      );
+    }
+
+    loadApplications(userId);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   if (authLoading || loadingProfile) {
     return (
@@ -133,7 +242,7 @@ export function StudentProfile() {
     );
   }
 
-  if (!firebaseUser) {
+  if (!user) {
     return (
       <StudentLayout>
         <div className="max-w-md mx-auto px-4 py-20 text-center">
@@ -144,6 +253,18 @@ export function StudentProfile() {
           >
             Go to login
           </button>
+        </div>
+      </StudentLayout>
+    );
+  }
+
+  if (profileError) {
+    return (
+      <StudentLayout>
+        <div className="max-w-md mx-auto px-4 py-20 text-center">
+          <p className="text-gray-500 mb-4">
+            Couldn't load your profile. Please refresh and try again.
+          </p>
         </div>
       </StudentLayout>
     );
@@ -165,75 +286,109 @@ export function StudentProfile() {
     );
   }
 
-  const initials = (profile.fullName || "Student")
+  const initials = (profile.full_name || "Student")
     .split(" ")
     .map((n) => n[0])
     .join("")
     .slice(0, 2)
     .toUpperCase();
 
-  const skills = profile.skills ?? [];
-  const languages = profile.languages ?? [];
-  const photos = profile.featuredPhotoUrls ?? [];
+  const skills = profile.skills;
+  const languages = profile.languages;
+  const photos = profile.featured_photo_urls;
+  const safePortfolioUrl = profile.portfolio_url
+    ? toSafeHttpUrl(profile.portfolio_url)
+    : null;
 
-  async function updateProfile(updates: Partial<StudentProfileData>) {
-    if (!firebaseUser) return;
-    try {
-      await updateDoc(doc(db, "students", firebaseUser.uid), {
-        ...updates,
-        updatedAt: serverTimestamp(),
-      });
-      showToast("Profile updated", "success");
-    } catch {
+  async function updateProfile(updates: Partial<EditableFields>): Promise<boolean> {
+    if (!userId) return false;
+
+    const { data, error } = await supabase
+      .from("students")
+      .update(updates)
+      .eq("id", userId)
+      .select("id");
+
+    if (error || !data || data.length === 0) {
+      console.error(
+        "StudentProfile: update failed —",
+        error?.message ?? "no row matched (blocked by RLS or missing profile)",
+      );
       showToast("Failed to update profile", "error");
+      return false;
     }
+
+    setProfile((prev) => (prev ? { ...prev, ...updates } : prev));
+    showToast("Profile updated", "success");
+    return true;
   }
 
-  function handlePhotoChange(e: React.ChangeEvent<HTMLInputElement>) {
+  function handlePhotoChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (file) {
       const url = URL.createObjectURL(file);
-      setProfile((prev) => (prev ? { ...prev, photoUrl: url } : prev));
+      setProfile((prev) => (prev ? { ...prev, photo_url: url } : prev));
       showToast("Photo preview updated (not saved yet)", "info");
     }
     e.target.value = "";
   }
 
-  function handleGalleryAdd(e: React.ChangeEvent<HTMLInputElement>) {
+  function handleGalleryAdd(e: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
     if (files.length) {
       const urls = files.map((f) => URL.createObjectURL(f));
       const next = [...photos, ...urls].slice(0, 4);
-      setProfile((prev) => (prev ? { ...prev, featuredPhotoUrls: next } : prev));
+      setProfile((prev) =>
+        prev ? { ...prev, featured_photo_urls: next } : prev,
+      );
       showToast("Photo added (not saved yet)", "info");
     }
     e.target.value = "";
   }
 
-  function addSkill() {
+  async function addSkill() {
     const v = skillInput.trim();
     if (!v) return;
-    if (skills.includes(v)) {
+    if (v.length > MAX_TAG_LENGTH) {
+      showToast(`Skills must be ${MAX_TAG_LENGTH} characters or fewer`, "error");
+      return;
+    }
+    if (skills.some((s) => s.toLowerCase() === v.toLowerCase())) {
       showToast("Skill already added", "info");
       return;
     }
-    updateProfile({ skills: [...skills, v] });
-    setSkillInput("");
+    if (skills.length >= MAX_SKILLS) {
+      showToast(`You can add up to ${MAX_SKILLS} skills`, "error");
+      return;
+    }
+    const ok = await updateProfile({ skills: [...skills, v] });
+    if (ok) setSkillInput("");
   }
 
   function removeSkill(skill: string) {
     updateProfile({ skills: skills.filter((x) => x !== skill) });
   }
 
-  function addLanguage() {
+  async function addLanguage() {
     const v = languageInput.trim();
     if (!v) return;
-    if (languages.includes(v)) {
+    if (v.length > MAX_TAG_LENGTH) {
+      showToast(
+        `Languages must be ${MAX_TAG_LENGTH} characters or fewer`,
+        "error",
+      );
+      return;
+    }
+    if (languages.some((l) => l.toLowerCase() === v.toLowerCase())) {
       showToast("Language already added", "info");
       return;
     }
-    updateProfile({ languages: [...languages, v] });
-    setLanguageInput("");
+    if (languages.length >= MAX_LANGUAGES) {
+      showToast(`You can add up to ${MAX_LANGUAGES} languages`, "error");
+      return;
+    }
+    const ok = await updateProfile({ languages: [...languages, v] });
+    if (ok) setLanguageInput("");
   }
 
   function removeLanguage(lang: string) {
@@ -242,17 +397,62 @@ export function StudentProfile() {
 
   function removePhoto(idx: number) {
     const next = photos.filter((_, i) => i !== idx);
-    setProfile((prev) => (prev ? { ...prev, featuredPhotoUrls: next } : prev));
+    setProfile((prev) =>
+      prev ? { ...prev, featured_photo_urls: next } : prev,
+    );
   }
 
-  function saveAbout() {
-    updateProfile({ bio: aboutDraft.trim() });
-    setEditingAbout(false);
+  async function saveAbout() {
+    const value = aboutDraft.trim();
+    if (value.length > MAX_BIO) {
+      showToast(`About text must be ${MAX_BIO} characters or fewer`, "error");
+      return;
+    }
+    const ok = await updateProfile({ bio: value || null });
+    if (ok) setEditingAbout(false);
+  }
+
+  async function savePhone() {
+    const current = profile?.phone ?? "";
+    const value = phoneDraft.trim();
+    if (value === current) return;
+    if (!PHONE_PATTERN.test(value)) {
+      showToast("Enter a valid phone number", "error");
+      setPhoneDraft(current);
+      return;
+    }
+    const ok = await updateProfile({ phone: value || null });
+    if (!ok) setPhoneDraft(current);
+  }
+
+  async function savePortfolio() {
+    const current = profile?.portfolio_url ?? "";
+    const raw = portfolioDraft.trim();
+    if (raw === current) return;
+
+    if (!raw) {
+      const ok = await updateProfile({ portfolio_url: null });
+      if (!ok) setPortfolioDraft(current);
+      return;
+    }
+
+    const safe = toSafeHttpUrl(raw);
+    if (!safe) {
+      showToast(
+        "Enter a valid link starting with http:// or https://",
+        "error",
+      );
+      setPortfolioDraft(current);
+      return;
+    }
+
+    const ok = await updateProfile({ portfolio_url: safe });
+    setPortfolioDraft(ok ? safe : current);
   }
 
   async function handleLogout() {
     try {
-      await signOut(auth);
+      await signOut();
       navigate("/");
     } catch {
       showToast("Logout failed", "error");
@@ -280,10 +480,10 @@ export function StudentProfile() {
               className="relative group shrink-0"
               aria-label="Change profile photo"
             >
-              {profile.photoUrl ? (
+              {profile.photo_url ? (
                 <img
-                  src={profile.photoUrl}
-                  alt={profile.fullName ?? "Profile"}
+                  src={profile.photo_url}
+                  alt={profile.full_name || "Profile"}
                   className="w-24 h-24 rounded-full object-cover ring-4 ring-white shadow-sm"
                 />
               ) : (
@@ -312,21 +512,23 @@ export function StudentProfile() {
 
           <div className="flex-1 text-center sm:text-left">
             <h1 className="text-xl font-bold text-gray-900">
-              {profile.fullName || "Student"}
+              {profile.full_name || "Student"}
             </h1>
-            <p className="text-sm text-gray-500 mt-0.5">{profile.university || "—"}</p>
-            <p className="text-sm text-gray-400 mt-0.5">
-              {profile.course || "—"} · {profile.yearOfStudy || "—"}
+            <p className="text-sm text-gray-500 mt-0.5">
+              {profile.university || "—"}
             </p>
-            {profile.portfolioUrl && (
+            <p className="text-sm text-gray-400 mt-0.5">
+              {profile.course || "—"} · {profile.year_of_study || "—"}
+            </p>
+            {safePortfolioUrl && (
               <a
-                href={profile.portfolioUrl}
+                href={safePortfolioUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 mt-2 text-sm text-teal-600 font-medium hover:underline"
               >
                 <Link2 className="w-3.5 h-3.5" />
-                {profile.portfolioUrl.replace(/^https?:\/\//, "")}
+                {safePortfolioUrl.replace(/^https?:\/\//, "")}
               </a>
             )}
           </div>
@@ -353,18 +555,30 @@ export function StudentProfile() {
               <EducationRow
                 Icon={Calendar}
                 label="Year of study"
-                value={profile.yearOfStudy || "—"}
+                value={profile.year_of_study || "—"}
               />
               <div className="flex items-center justify-between gap-3 pt-1">
                 <EducationRow
                   Icon={Calendar}
                   label="Expected graduation"
-                  value={profile.expectedGraduationYear || "—"}
+                  value={
+                    profile.expected_graduation_year
+                      ? String(profile.expected_graduation_year)
+                      : "—"
+                  }
                 />
                 <select
-                  value={profile.expectedGraduationYear ?? ""}
+                  value={
+                    profile.expected_graduation_year
+                      ? String(profile.expected_graduation_year)
+                      : ""
+                  }
                   onChange={(e) =>
-                    updateProfile({ expectedGraduationYear: e.target.value || undefined })
+                    updateProfile({
+                      expected_graduation_year: e.target.value
+                        ? Number(e.target.value)
+                        : null,
+                    })
                   }
                   className="text-sm border border-gray-200 rounded-lg px-2 py-1 text-gray-700 focus:ring-2 focus:ring-teal-500 focus:border-transparent"
                 >
@@ -408,6 +622,7 @@ export function StudentProfile() {
               <input
                 type="text"
                 value={skillInput}
+                maxLength={MAX_TAG_LENGTH}
                 onChange={(e) => setSkillInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
@@ -463,6 +678,7 @@ export function StudentProfile() {
           {editingAbout ? (
             <textarea
               value={aboutDraft}
+              maxLength={MAX_BIO}
               onChange={(e) => setAboutDraft(e.target.value)}
               rows={4}
               autoFocus
@@ -480,8 +696,10 @@ export function StudentProfile() {
               <Phone className="w-4 h-4 text-gray-400 shrink-0" />
               <input
                 type="tel"
-                value={profile.phone ?? ""}
-                onChange={(e) => updateProfile({ phone: e.target.value })}
+                value={phoneDraft}
+                maxLength={20}
+                onChange={(e) => setPhoneDraft(e.target.value)}
+                onBlur={savePhone}
                 placeholder="Phone number"
                 className="flex-1 text-sm border-b border-transparent focus:border-teal-500 px-1 py-1 text-gray-700 focus:outline-none"
               />
@@ -489,11 +707,11 @@ export function StudentProfile() {
             <div className="flex items-center gap-2">
               <Globe className="w-4 h-4 text-gray-400 shrink-0" />
               <input
-                type="url"
-                value={profile.portfolioUrl ?? ""}
-                onChange={(e) =>
-                  updateProfile({ portfolioUrl: e.target.value || undefined })
-                }
+                type="text"
+                value={portfolioDraft}
+                maxLength={MAX_URL_LENGTH}
+                onChange={(e) => setPortfolioDraft(e.target.value)}
+                onBlur={savePortfolio}
                 placeholder="Portfolio or LinkedIn URL"
                 className="flex-1 text-sm border-b border-transparent focus:border-teal-500 px-1 py-1 text-gray-700 focus:outline-none"
               />
@@ -530,6 +748,7 @@ export function StudentProfile() {
                 <input
                   type="text"
                   value={languageInput}
+                  maxLength={MAX_TAG_LENGTH}
                   onChange={(e) => setLanguageInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
@@ -613,18 +832,21 @@ export function StudentProfile() {
                 const company = companies.find((c) => c.id === app.companyId);
                 if (!company) return null;
 
-                const companyName = String(company.companyName ?? company.name ?? "");
-                const companyLogoUrl =
-                  typeof company.logoUrl === "string" ? company.logoUrl : null;
-                const initial = companyName ? companyName.charAt(0).toUpperCase() : "C";
+                const companyName = company.company_name;
+                const initial = companyName
+                  ? companyName.charAt(0).toUpperCase()
+                  : "C";
 
                 return (
-                  <li key={app.id} className="flex items-center justify-between py-3">
+                  <li
+                    key={app.companyId}
+                    className="flex items-center justify-between py-3"
+                  >
                     <div className="flex items-center gap-3">
                       <div className="w-10 h-10 rounded-lg flex items-center justify-center text-white font-bold text-sm shrink-0 bg-teal-600">
-                        {companyLogoUrl ? (
+                        {company.logo_url ? (
                           <img
-                            src={companyLogoUrl}
+                            src={company.logo_url}
                             alt=""
                             className="w-full h-full rounded-lg object-cover"
                           />

@@ -1,18 +1,24 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { sendEmailVerification } from "firebase/auth";
+import { useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { useApp } from "@/context/AppContext";
+import { supabase } from "@/lib/supabase";
 import { PublicLayout } from "@/components/layout/PublicLayout";
 import { Button } from "@/components/ui/Button";
 import { Mail, CheckCircle2 } from "lucide-react";
 
 export function VerifyEmailPage() {
-  const { firebaseUser, role, refreshEmailVerified } = useAuth();
+  const { user, role, loading, emailVerified, refreshEmailVerified } = useAuth();
   const { showToast } = useApp();
   const navigate = useNavigate();
+  const location = useLocation();
   const [checking, setChecking] = useState(false);
-  const [verified, setVerified] = useState(false);
+  const [redirected, setRedirected] = useState(false);
+
+  // Email to display: prefer the live session's email (e.g. if they revisit this page
+  // after confirming), fall back to what Signup.tsx passed via navigation state,
+  // since `user` is null immediately after signup (no session until confirmed).
+  const displayEmail = user?.email ?? (location.state as { email?: string } | null)?.email ?? "your email";
 
   function getRedirectPath(): string {
     if (role === "company") return "/company/dashboard";
@@ -20,25 +26,28 @@ export function VerifyEmailPage() {
     return "/student/onboarding";
   }
 
+  // React to the session appearing via cross-tab sync (AuthContext's onAuthStateChange
+  // picks this up automatically once the user clicks the link in another tab).
   useEffect(() => {
-    if (verified) return;
-    const interval = setInterval(async () => {
-      const ok = await refreshEmailVerified();
-      if (ok) {
-        setVerified(true);
-        clearInterval(interval);
-        navigate(getRedirectPath(), { replace: true });
-      }
-    }, 3000);
-    return () => clearInterval(interval);
-  }, [verified, role, navigate, refreshEmailVerified]);
+    if (redirected) return;
+    if (!loading && user && emailVerified) {
+      setRedirected(true);
+      navigate(getRedirectPath(), { replace: true });
+    }
+  }, [loading, user, emailVerified, role, redirected, navigate]);
 
   async function handleCheckNow() {
     setChecking(true);
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) {
+      setChecking(false);
+      showToast("Not verified yet — click the link in your email first.", "error");
+      return;
+    }
     const ok = await refreshEmailVerified();
     setChecking(false);
     if (ok) {
-      setVerified(true);
+      setRedirected(true);
       navigate(getRedirectPath(), { replace: true });
     } else {
       showToast("Not verified yet — click the link in your email first.", "error");
@@ -46,18 +55,20 @@ export function VerifyEmailPage() {
   }
 
   async function handleResend() {
-    if (!firebaseUser) return;
-    try {
-      await sendEmailVerification(firebaseUser);
-      showToast("Verification email resent", "success");
-    } catch (error: unknown) {
-      const code = (error as { code?: string })?.code;
+    if (displayEmail === "your email") {
+      showToast("Couldn't find your email — try signing up again.", "error");
+      return;
+    }
+    const { error } = await supabase.auth.resend({ type: "signup", email: displayEmail });
+    if (error) {
       showToast(
-        code === "auth/too-many-requests"
+        error.message.toLowerCase().includes("security")
           ? "Please wait a bit before requesting another email."
           : "Couldn't resend — try again shortly.",
         "error"
       );
+    } else {
+      showToast("Verification email resent", "success");
     }
   }
 
@@ -73,16 +84,10 @@ export function VerifyEmailPage() {
           </h1>
           <p className="text-sm text-gray-600 mb-6">
             We sent a verification link to{" "}
-            <span className="font-medium text-gray-900">
-              {firebaseUser?.email ?? "your email"}
-            </span>
-            . Click it, then come back here.
+            <span className="font-medium text-gray-900">{displayEmail}</span>
+            . Click it, then come back here — this page will update automatically.
           </p>
-          <Button
-            className="w-full"
-            onClick={handleCheckNow}
-            disabled={checking}
-          >
+          <Button className="w-full" onClick={handleCheckNow} disabled={checking}>
             <CheckCircle2 className="w-4 h-4" />
             {checking ? "Checking..." : "I've verified — continue"}
           </Button>
@@ -93,7 +98,7 @@ export function VerifyEmailPage() {
             Resend verification email
           </button>
           <p className="text-xs text-gray-400 mt-4">
-            Didn't receive it? Check your spam folder and mark it as “Not spam” so future emails go to your inbox.
+            Didn't receive it? Check your spam folder and mark it as "Not spam" so future emails go to your inbox.
           </p>
         </div>
       </div>
