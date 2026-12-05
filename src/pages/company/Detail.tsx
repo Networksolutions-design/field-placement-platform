@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ComponentType } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Bookmark,
@@ -18,201 +18,360 @@ import {
   Twitter,
   Instagram,
   Facebook,
+  GraduationCap,
 } from "lucide-react";
 import { StudentLayout } from "@/components/layout/StudentLayout";
 import { UniversityBrowseLayout } from "@/components/layout/UniversityBrowseLayout";
+import { useApp } from "@/context/AppContext";
 import { useAuth } from "@/context/AuthContext";
 import { useData } from "@/context/DataContext";
-import {
-  doc,
-  onSnapshot,
-  setDoc,
-  deleteDoc,
-  serverTimestamp,
-  collection,
-  addDoc,
-} from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import { incrementCompanyStat } from "@/lib/stats";
-import { GraduationCap } from "lucide-react";
+import { supabase } from "@/lib/supabase";
 
 type Tab = "details" | "location";
 
-type StudentProfileData = {
-  fullName?: string;
-  university?: string;
-  programme?: string;
-  yearOfStudy?: string;
-  registrationNumber?: string;
-  phone?: string;
-};
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_REPORT_REASON = 500;
+const MAX_URL = 2048;
 
-type CompanyView = {
+const COMPANY_COLUMNS =
+  "id, company_name, logo_url, cover_url, status, tagline, description, categories, preferred_programmes, eligible_years, extra_requirements, po_box, address, city, region, whatsapp, contact_email, company_email, website, socials, application_method, available_slots";
+
+// ---------- Explicit shapes (no `any`) ----------
+
+interface Socials {
+  linkedin: string | null;
+  instagram: string | null;
+  x: string | null;
+  facebook: string | null;
+}
+
+interface CompanyView {
   id: string;
   name: string;
-  logoUrl: string;
-  coverUrl: string;
+  logoUrl: string | null;
   verified: boolean;
-  tagline: string;
-  description: string;
-  category: string;
+  tagline: string | null;
+  description: string | null;
+  category: string | null;
   preferredProgrammes: string[];
   acceptedYears: string[];
-  additionalRequirements: string;
-  poBox: string;
+  additionalRequirements: string | null;
+  poBox: string | null;
   address: string;
-  city: string;
-  region: string;
-  whatsapp: string;
+  city: string | null;
+  region: string | null;
+  whatsapp: string | null; // digits only, e.g. "255712345678"
   email: string;
-  website: string;
-  socials: {
-    linkedin?: string;
-    instagram?: string;
-    x?: string;
-    facebook?: string;
-  };
+  website: string | null;
+  socials: Socials;
   applicationMethod: string;
   availableSlots: number;
+}
+
+interface RawCompanyRow {
+  id: string;
+  company_name: string;
+  logo_url: string | null;
+  cover_url: string | null;
   status: string;
-  logoColor: string;
-};
-
-type CompanyStatsData = {
-  totalViews?: number;
-  totalSaves?: number;
-  totalApplied?: number;
-};
-
-function getString(value: unknown): string {
-  return typeof value === "string" ? value : "";
+  tagline: string | null;
+  description: string | null;
+  categories: unknown;
+  preferred_programmes: unknown;
+  eligible_years: unknown;
+  extra_requirements: string | null;
+  po_box: string | null;
+  address: string;
+  city: string | null;
+  region: string | null;
+  whatsapp: string | null;
+  contact_email: string;
+  company_email: string;
+  website: string | null;
+  socials: unknown;
+  application_method: string;
+  available_slots: number;
 }
 
-function getStringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.map((v) => String(v)) : [];
+interface StatsView {
+  totalViews: number;
+  totalSaves: number;
+  totalApplied: number;
 }
 
-function normalizeCompany(doc: Record<string, unknown>): CompanyView {
-  const socialsRaw = doc.socials as Record<string, unknown> | undefined;
+interface RawStatsRow {
+  total_views: number;
+  total_saves: number;
+  total_applied: number;
+}
 
+interface StudentProfileView {
+  fullName: string;
+  university: string;
+  course: string;
+  yearOfStudy: string;
+  phone: string;
+}
+
+type StatField = "views" | "saves" | "applied";
+
+// ---------- Pure helpers ----------
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === "string");
+}
+
+function asSocials(value: unknown): Socials {
+  const empty: Socials = { linkedin: null, instagram: null, x: null, facebook: null };
+  if (typeof value !== "object" || value === null) return empty;
+  const v = value as Record<string, unknown>;
   return {
-    id: getString(doc.id),
-    name: getString(doc.companyName ?? doc.name),
-    logoUrl: getString(doc.logoUrl),
-    coverUrl: getString(doc.coverUrl),
-    verified: doc.status === "approved",
-    tagline: getString(doc.tagline),
-    description: getString(doc.description),
-    category: getStringArray(doc.categories)[0] ?? "Valuation",
-    preferredProgrammes: getStringArray(doc.preferredProgrammes),
-    acceptedYears: getStringArray(doc.eligibleYears),
-    additionalRequirements: getString(doc.extraRequirements),
-    poBox: getString(doc.poBox),
-    address: getString(doc.address),
-    city: getString(doc.address),
-    region: getString(doc.address),
-    whatsapp: getString(doc.whatsapp),
-    email: getString(doc.contactEmail ?? doc.companyEmail),
-    website: getString(doc.website),
-    socials: {
-      linkedin: socialsRaw ? getString(socialsRaw.linkedin) : undefined,
-      instagram: socialsRaw ? getString(socialsRaw.instagram) : undefined,
-      x: socialsRaw ? getString(socialsRaw.x) : undefined,
-      facebook: socialsRaw ? getString(socialsRaw.facebook) : undefined,
-    },
-    applicationMethod: getString(doc.applicationMethod),
-    availableSlots: Number(doc.availableSlots ?? 0),
-    status: getString(doc.status),
-    logoColor: "#0d9488",
+    linkedin: typeof v.linkedin === "string" ? v.linkedin : null,
+    instagram: typeof v.instagram === "string" ? v.instagram : null,
+    x: typeof v.x === "string" ? v.x : null,
+    facebook: typeof v.facebook === "string" ? v.facebook : null,
   };
+}
+
+function mapCompanyRow(row: RawCompanyRow): CompanyView {
+  return {
+    id: row.id,
+    name: row.company_name,
+    logoUrl: row.logo_url,
+    verified: row.status === "approved",
+    tagline: row.tagline,
+    description: row.description,
+    category: asStringArray(row.categories)[0] ?? null,
+    preferredProgrammes: asStringArray(row.preferred_programmes),
+    acceptedYears: asStringArray(row.eligible_years),
+    additionalRequirements: row.extra_requirements,
+    poBox: row.po_box,
+    address: row.address,
+    city: row.city,
+    region: row.region,
+    whatsapp: row.whatsapp ? row.whatsapp.replace(/\D/g, "") : null,
+    email: row.contact_email || row.company_email,
+    website: row.website,
+    socials: asSocials(row.socials),
+    applicationMethod: row.application_method,
+    availableSlots: row.available_slots,
+  };
+}
+
+// useAuth().profile is the raw `students` row. Narrow it field by field
+// instead of trusting its shape.
+function asStudentProfile(value: unknown): StudentProfileView | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  const str = (x: unknown): string => (typeof x === "string" ? x : "");
+  return {
+    fullName: str(v.full_name),
+    university: str(v.university),
+    course: str(v.course),
+    yearOfStudy: str(v.year_of_study),
+    phone: str(v.phone),
+  };
+}
+
+// Returns a normalised http(s) URL, or null if the value isn't a safe web
+// link (rejects javascript:, data:, etc.).
+function toSafeHttpUrl(input: string | null): string | null {
+  if (!input) return null;
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > MAX_URL) return null;
+  const withProtocol = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const url = new URL(withProtocol);
+    return url.protocol === "http:" || url.protocol === "https:" ? withProtocol : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasSessionFlag(key: string): boolean {
+  try {
+    return sessionStorage.getItem(key) === "1";
+  } catch {
+    return false; // storage blocked: fall back to counting
+  }
+}
+
+function setSessionFlag(key: string): void {
+  try {
+    sessionStorage.setItem(key, "1");
+  } catch {
+    // ignore
+  }
 }
 
 export function CompanyDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { firebaseUser, role, profile } = useAuth();
-  const { companies, savedCompanyIds, appliedCompanyIds, universities } = useData();
+  const { showToast } = useApp();
+  const { user, role, profile } = useAuth();
+  const { savedCompanyIds, appliedCompanyIds, universities, refreshStudentData } = useData();
 
+  const userId = user?.id ?? null;
+  const isStudent = role === "student";
   const isUniversity = role === "university";
-  const studentProfile = role === "student"
-    ? (profile as StudentProfileData | null)
-    : null;
+  const studentProfile = useMemo(
+    () => (isStudent ? asStudentProfile(profile) : null),
+    [isStudent, profile],
+  );
+
+  const [company, setCompany] = useState<CompanyView | null>(null);
+  const [loadingCompany, setLoadingCompany] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [stats, setStats] = useState<StatsView | null>(null);
 
   const [tab, setTab] = useState<Tab>("details");
   const [copied, setCopied] = useState(false);
   const [showLetter, setShowLetter] = useState(false);
-  const [statsData, setStatsData] = useState<CompanyStatsData | null>(null);
 
-  const companyDoc = companies.find((c) => c.id === id) as
-    | Record<string, unknown>
-    | undefined;
+  // Local mirrors of saved/applied so the buttons respond immediately. They
+  // re-sync from DataContext whenever its lists change.
+  const [saved, setSaved] = useState(false);
+  const [hasApplied, setHasApplied] = useState(false);
+  const [busySave, setBusySave] = useState(false);
+  const [busyApply, setBusyApply] = useState(false);
 
-  // Fetch company stats in real time
+  // Load the company directly. RLS lets anyone read approved rows, owners
+  // read their own, and admins read everything.
   useEffect(() => {
-    if (!id) return;
-    const unsub = onSnapshot(
-      doc(db, "companyStats", id),
-      (snap) => {
-        if (snap.exists()) {
-          setStatsData(snap.data() as CompanyStatsData);
-        } else {
-          setStatsData(null);
-        }
-      },
-      () => {
-        setStatsData(null);
+    if (!id || !UUID_PATTERN.test(id)) {
+      setCompany(null);
+      setLoadingCompany(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingCompany(true);
+    setLoadError(false);
+
+    async function load(companyId: string) {
+      const [companyRes, statsRes] = await Promise.all([
+        supabase.from("companies").select(COMPANY_COLUMNS).eq("id", companyId).maybeSingle(),
+        supabase
+          .from("company_stats")
+          .select("total_views, total_saves, total_applied")
+          .eq("company_id", companyId)
+          .maybeSingle(),
+      ]);
+
+      if (cancelled) return;
+
+      if (companyRes.error) {
+        console.error("CompanyDetail: failed to load company —", companyRes.error.message);
+        setLoadError(true);
+        setCompany(null);
+      } else {
+        setCompany(companyRes.data ? mapCompanyRow(companyRes.data as RawCompanyRow) : null);
       }
-    );
-    return unsub;
+
+      if (statsRes.error) {
+        console.error("CompanyDetail: failed to load stats —", statsRes.error.message);
+      } else if (statsRes.data) {
+        const row = statsRes.data as RawStatsRow;
+        setStats({
+          totalViews: row.total_views,
+          totalSaves: row.total_saves,
+          totalApplied: row.total_applied,
+        });
+      } else {
+        setStats({ totalViews: 0, totalSaves: 0, totalApplied: 0 });
+      }
+
+      setLoadingCompany(false);
+    }
+
+    load(id);
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
 
-  // Increment view count once when page loads
   useEffect(() => {
-    if (!id) return;
-    incrementCompanyStat(id, "totalViews").catch(() => {
-      // Silent fail — non-critical if stats update is denied
-    });
-  }, [id]);
+    setSaved(Boolean(id && savedCompanyIds.includes(id)));
+  }, [id, savedCompanyIds]);
 
-  const company: CompanyView | null = companyDoc
-    ? normalizeCompany(companyDoc)
-    : null;
+  useEffect(() => {
+    setHasApplied(Boolean(id && appliedCompanyIds.includes(id)));
+  }, [id, appliedCompanyIds]);
 
-  const saved = Boolean(company && savedCompanyIds.includes(company.id));
-  const hasApplied = Boolean(company && appliedCompanyIds.includes(company.id));
+  // Count a view once per browser session per company, and only for the
+  // roles browsing as visitors (not admins reviewing, not the owner).
+  useEffect(() => {
+    if (!id || !company || !userId) return;
+    if (role !== "student" && role !== "university") return;
+    const flag = `viewed:${id}`;
+    if (hasSessionFlag(flag)) return;
+    setSessionFlag(flag);
+    void incrementStat(id, "views");
+  }, [id, company, userId, role]);
 
   const yearMatches = useMemo(() => {
-    if (!company || !studentProfile) return false;
-    const studentYear = getString(studentProfile.yearOfStudy);
-    return company.acceptedYears.includes(studentYear);
+    if (!company || !studentProfile?.yearOfStudy) return true; // nothing to compare
+    return company.acceptedYears.includes(studentProfile.yearOfStudy);
   }, [company, studentProfile]);
 
-  const studentUniversity = useMemo(() => {
-    if (!studentProfile?.university) return undefined;
-    const target = getString(studentProfile.university).toLowerCase();
-    return universities.find((u) => {
-      const data = u as Record<string, unknown>;
-      const name = getString(data.universityName ?? data.name).toLowerCase();
-      const acronym = getString(data.acronym).toLowerCase();
-      return name === target || acronym === target;
-    });
+  // Match the student's university by full name or acronym (case-insensitive).
+  const coordinatorWhatsApp = useMemo(() => {
+    const target = studentProfile?.university.trim().toLowerCase();
+    if (!target) return "";
+    const match = universities.find(
+      (u) =>
+        u.university_name.toLowerCase() === target ||
+        (u.acronym ?? "").toLowerCase() === target,
+    );
+    return match?.coordinator_whatsapp ? match.coordinator_whatsapp.replace(/\D/g, "") : "";
   }, [universities, studentProfile]);
 
-  const coordinatorWhatsApp = studentUniversity
-    ? getString((studentUniversity as Record<string, unknown>).coordinatorWhatsapp).replace(/\D/g, "")
-    : "";
+  const Layout = isUniversity ? UniversityBrowseLayout : StudentLayout;
 
-  const contactMessage = encodeURIComponent(
-    `Hello, I am a student of ${studentProfile?.university ?? "my university"} and I need guidance regarding a field placement.`,
-  );
+  async function incrementStat(companyId: string, field: StatField) {
+    const { error } = await supabase.rpc("increment_company_stat", {
+      p_company_id: companyId,
+      p_field: field,
+    });
+    // Non-critical: never block the user's action on a stats failure.
+    if (error) console.error(`CompanyDetail: stat '${field}' failed —`, error.message);
+  }
+
+  if (loadingCompany) {
+    return (
+      <Layout>
+        <div className="max-w-md mx-auto px-4 py-20 text-center">
+          <p className="text-gray-500">Loading…</p>
+        </div>
+      </Layout>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <Layout>
+        <div className="max-w-md mx-auto px-4 py-20 text-center">
+          <p className="text-sm text-gray-500 mb-4">
+            Couldn't load this company. Please refresh and try again.
+          </p>
+          <button
+            onClick={() => navigate(-1)}
+            className="text-teal-600 font-medium hover:underline"
+          >
+            Go back
+          </button>
+        </div>
+      </Layout>
+    );
+  }
 
   if (!company) {
     return (
-      <StudentLayout>
+      <Layout>
         <div className="max-w-md mx-auto px-4 py-20 text-center">
-          <h1 className="text-xl font-semibold text-gray-900 mb-2">
-            Company not found
-          </h1>
+          <h1 className="text-xl font-semibold text-gray-900 mb-2">Company not found</h1>
           <button
             onClick={() => navigate("/explore")}
             className="text-teal-600 font-medium hover:underline"
@@ -220,87 +379,124 @@ export function CompanyDetail() {
             Back to Explore
           </button>
         </div>
-      </StudentLayout>
+      </Layout>
     );
   }
 
-  const Layout = isUniversity ? UniversityBrowseLayout : StudentLayout;
+  const companyId = company.id;
+  const websiteUrl = toSafeHttpUrl(company.website);
+  const whatsappUrl = company.whatsapp ? `https://wa.me/${company.whatsapp}` : null;
+  const emailUrl = company.email ? `mailto:${company.email}` : null;
+  const linkedinUrl = toSafeHttpUrl(company.socials.linkedin);
+  const xUrl = toSafeHttpUrl(company.socials.x);
+  const instagramUrl = toSafeHttpUrl(company.socials.instagram);
+  const facebookUrl = toSafeHttpUrl(company.socials.facebook);
+  const hasSocials = Boolean(linkedinUrl || xUrl || instagramUrl || facebookUrl);
+  const cityRegion = [company.city, company.region].filter(Boolean).join(", ");
 
-  function copyPoBox() {
-    navigator.clipboard?.writeText(company?.poBox ?? "");
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const contactMessage = encodeURIComponent(
+    `Hello, I am a student of ${studentProfile?.university || "my university"} and I need guidance regarding a field placement.`,
+  );
+
+  async function copyPoBox() {
+    if (!company?.poBox) return;
+    try {
+      await navigator.clipboard.writeText(company.poBox);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error("CompanyDetail: clipboard write failed —", err);
+      showToast("Couldn't copy. Please copy it manually.", "error");
+    }
   }
 
   async function toggleSave() {
-    if (!firebaseUser || !company) return;
-    const studentId = firebaseUser.uid;
-    const docRef = doc(db, "savedCompanies", `${studentId}_${company.id}`);
+    if (!userId || !isStudent || busySave) return;
+    setBusySave(true);
 
-    try {
-      if (saved) {
-        await deleteDoc(docRef);
+    if (saved) {
+      const { error } = await supabase
+        .from("saved_companies")
+        .delete()
+        .eq("student_id", userId)
+        .eq("company_id", companyId);
+      if (error) {
+        console.error("CompanyDetail: unsave failed —", error.message);
+        showToast("Couldn't update. Please try again.", "error");
       } else {
-        await setDoc(docRef, {
-          studentId,
-          companyId: company.id,
-          createdAt: serverTimestamp(),
-        });
+        setSaved(false);
+        await refreshStudentData();
       }
-    } catch {
-      // Show error if needed
+    } else {
+      const { error } = await supabase
+        .from("saved_companies")
+        .insert({ student_id: userId, company_id: companyId });
+      // 23505 = already saved (stale local state). The end state is what we wanted.
+      if (error && error.code !== "23505") {
+        console.error("CompanyDetail: save failed —", error.message);
+        showToast("Couldn't save. Please try again.", "error");
+      } else {
+        setSaved(true);
+        if (!error) void incrementStat(companyId, "saves");
+        await refreshStudentData();
+      }
     }
+
+    setBusySave(false);
   }
 
   async function handleApply() {
-    if (!firebaseUser || !company || hasApplied) return;
-    const studentId = firebaseUser.uid;
-    const docRef = doc(db, "applications", `${studentId}_${company.id}`);
+    if (!userId || !isStudent || hasApplied || busyApply) return;
+    setBusyApply(true);
 
-    try {
-      await setDoc(docRef, {
-        studentId,
-        companyId: company.id,
-        appliedAt: serverTimestamp(),
-      });
-    } catch {
-      // Error handled by UI
+    const { error } = await supabase
+      .from("applications")
+      .insert({ student_id: userId, company_id: companyId });
+
+    if (error && error.code !== "23505") {
+      console.error("CompanyDetail: apply failed —", error.message);
+      showToast("Couldn't record your application. Please try again.", "error");
+    } else {
+      setHasApplied(true);
+      if (!error) void incrementStat(companyId, "applied");
+      await refreshStudentData();
     }
+
+    setBusyApply(false);
   }
 
   async function reportCompany() {
-    if (!firebaseUser || !company) return;
+    if (!userId || !isStudent) return;
 
-    const reason = window.prompt("Why are you reporting this company?");
-    if (!reason || !reason.trim()) return;
-
-    try {
-      await addDoc(collection(db, "reports"), {
-        reporterId: firebaseUser.uid,
-        companyId: company.id,
-        reason: reason.trim(),
-        details: "",
-        status: "open",
-        createdAt: serverTimestamp(),
-      });
-      alert("Report submitted. Our admin team will review it.");
-    } catch {
-      alert("Failed to submit report. Please try again.");
+    const input = window.prompt("Why are you reporting this company?");
+    const reason = input?.trim();
+    if (!reason) return;
+    if (reason.length > MAX_REPORT_REASON) {
+      showToast(`Please keep it under ${MAX_REPORT_REASON} characters.`, "error");
+      return;
     }
+
+    const { error } = await supabase
+      .from("reports")
+      .insert({ reporter_id: userId, company_id: companyId, reason, details: null });
+
+    if (error) {
+      console.error("CompanyDetail: report failed —", error.message);
+      showToast("Failed to submit report. Please try again.", "error");
+      return;
+    }
+    showToast("Report submitted. Our admin team will review it.", "success");
   }
 
-  const whatsappNumber = company.whatsapp.replace(/[^\d]/g, "");
-  const socials = company.socials ?? {};
-
-  const totalViews = Number(statsData?.totalViews ?? 0);
-  const totalSaves = Number(statsData?.totalSaves ?? 0);
-  const totalApplied = Number(statsData?.totalApplied ?? 0);
+  const totalViews = stats?.totalViews ?? 0;
+  const totalSaves = stats?.totalSaves ?? 0;
+  const totalApplied = stats?.totalApplied ?? 0;
 
   return (
     <Layout>
       <div className="max-w-2xl mx-auto px-4 py-6 pb-28 sm:pb-12 relative">
         {/* Report flag — top right (students only) */}
-        {!isUniversity && (
+        {isStudent && (
           <button
             onClick={reportCompany}
             className="absolute top-6 right-4 p-2 text-gray-400 hover:text-red-500 transition-colors"
@@ -312,7 +508,6 @@ export function CompanyDetail() {
 
         {/* ===== Profile header ===== */}
         <div className="flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6">
-          {/* Logo */}
           <div className="flex justify-center sm:justify-start shrink-0">
             {company.logoUrl ? (
               <img
@@ -321,16 +516,12 @@ export function CompanyDetail() {
                 className="w-24 h-24 sm:w-28 sm:h-28 rounded-full object-cover ring-4 ring-white shadow-sm"
               />
             ) : (
-              <div
-                className="w-24 h-24 sm:w-28 sm:h-28 rounded-full flex items-center justify-center text-white text-3xl font-bold shadow-sm"
-                style={{ backgroundColor: company.logoColor }}
-              >
-                {company.name.charAt(0)}
+              <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full flex items-center justify-center text-white text-3xl font-bold shadow-sm bg-teal-600">
+                {company.name.charAt(0).toUpperCase()}
               </div>
             )}
           </div>
 
-          {/* Stats row */}
           <div className="flex justify-around sm:justify-start sm:gap-10 flex-1">
             <StatItem value={totalViews} label="Views" />
             <StatItem value={totalSaves} label="Saved by" />
@@ -346,19 +537,19 @@ export function CompanyDetail() {
           )}
         </div>
 
-        {/* Tagline */}
-        <p className="mt-1 text-sm text-gray-500">{company.tagline}</p>
+        {company.tagline && <p className="mt-1 text-sm text-gray-500">{company.tagline}</p>}
 
-        {/* Bio */}
-        <p className="mt-3 text-sm text-gray-700 leading-relaxed">
-          {company.description}
-        </p>
+        {company.description && (
+          <p className="mt-3 text-sm text-gray-700 leading-relaxed">{company.description}</p>
+        )}
 
         {/* Category tags */}
         <div className="mt-3 flex flex-wrap gap-2">
-          <span className="inline-flex items-center rounded-full bg-teal-50 px-3 py-1 text-xs font-medium text-teal-700">
-            {company.category}
-          </span>
+          {company.category && (
+            <span className="inline-flex items-center rounded-full bg-teal-50 px-3 py-1 text-xs font-medium text-teal-700">
+              {company.category}
+            </span>
+          )}
           {company.preferredProgrammes.slice(0, 2).map((p) => (
             <span
               key={p}
@@ -370,91 +561,46 @@ export function CompanyDetail() {
         </div>
 
         {/* ===== Action buttons row ===== */}
-        <div className={`mt-5 grid ${isUniversity ? "grid-cols-3" : "grid-cols-4"} gap-2`}>
-          {!isUniversity && (
+        <div className={`mt-5 grid ${isStudent ? "grid-cols-4" : "grid-cols-3"} gap-2`}>
+          {isStudent && (
             <button
               onClick={toggleSave}
-              className={`flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+              disabled={busySave}
+              className={`flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-60 ${
                 saved
                   ? "bg-teal-600 text-white hover:bg-teal-700"
                   : "border border-teal-600 text-teal-600 hover:bg-teal-50"
               }`}
             >
-              {saved ? (
-                <BookmarkCheck className="w-4 h-4" />
-              ) : (
-                <Bookmark className="w-4 h-4" />
-              )}
+              {saved ? <BookmarkCheck className="w-4 h-4" /> : <Bookmark className="w-4 h-4" />}
               <span className="hidden xs:inline sm:inline">Save</span>
             </button>
           )}
 
-          <a
-            href={`https://wa.me/${whatsappNumber}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-lg text-sm font-medium border border-teal-600 text-teal-600 hover:bg-teal-50 transition-colors"
-          >
-            <MessageCircle className="w-4 h-4" />
-            <span className="hidden xs:inline sm:inline">WhatsApp</span>
-          </a>
-
-          <a
-            href={`mailto:${company.email}`}
-            className="flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-lg text-sm font-medium border border-teal-600 text-teal-600 hover:bg-teal-50 transition-colors"
-          >
-            <Mail className="w-4 h-4" />
-            <span className="hidden xs:inline sm:inline">Email</span>
-          </a>
-
-          {company.website ? (
-            <a
-              href={company.website}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-lg text-sm font-medium border border-teal-600 text-teal-600 hover:bg-teal-50 transition-colors"
-            >
-              <Globe className="w-4 h-4" />
-              <span className="hidden xs:inline sm:inline">Website</span>
-            </a>
-          ) : (
-            <span className="flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-lg text-sm font-medium border border-gray-200 text-gray-300 cursor-not-allowed">
-              <Globe className="w-4 h-4" />
-              <span className="hidden xs:inline sm:inline">Website</span>
-            </span>
-          )}
+          <ActionLink href={whatsappUrl} Icon={MessageCircle} label="WhatsApp" external />
+          <ActionLink href={emailUrl} Icon={Mail} label="Email" />
+          <ActionLink href={websiteUrl} Icon={Globe} label="Website" external />
         </div>
 
         {/* ===== Tabs ===== */}
         <div className="mt-6 border-b border-gray-200 flex">
-          <TabButton
-            active={tab === "details"}
-            onClick={() => setTab("details")}
-            label="Details"
-          />
-          <TabButton
-            active={tab === "location"}
-            onClick={() => setTab("location")}
-            label="Location"
-          />
+          <TabButton active={tab === "details"} onClick={() => setTab("details")} label="Details" />
+          <TabButton active={tab === "location"} onClick={() => setTab("location")} label="Location" />
         </div>
 
         {/* ===== Tab content ===== */}
         {tab === "details" && (
           <div className="mt-5 space-y-5">
-            {/* Requirements box */}
             <div className="rounded-xl border border-gray-200 bg-white p-4 space-y-4">
-              <h2 className="text-sm font-semibold text-gray-900">
-                Field placement requirements
-              </h2>
+              <h2 className="text-sm font-semibold text-gray-900">Field placement requirements</h2>
 
               {/* Year mismatch notice */}
-              {!yearMatches && studentProfile && (
+              {!yearMatches && studentProfile && company.acceptedYears.length > 0 && (
                 <div className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
                   <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                   <span>
-                    This company accepts {company.acceptedYears.join(", ")}. You
-                    are in {getString(studentProfile.yearOfStudy)}.
+                    This company accepts {company.acceptedYears.join(", ")}. You are in{" "}
+                    {studentProfile.yearOfStudy}.
                   </span>
                 </div>
               )}
@@ -464,14 +610,18 @@ export function CompanyDetail() {
                   Years accepted
                 </p>
                 <div className="flex flex-wrap gap-1.5">
-                  {company.acceptedYears.map((y) => (
-                    <span
-                      key={y}
-                      className="inline-flex items-center rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-700"
-                    >
-                      {y}
-                    </span>
-                  ))}
+                  {company.acceptedYears.length > 0 ? (
+                    company.acceptedYears.map((y) => (
+                      <span
+                        key={y}
+                        className="inline-flex items-center rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-700"
+                      >
+                        {y}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-sm text-gray-400">Not specified</span>
+                  )}
                 </div>
               </div>
 
@@ -479,17 +629,18 @@ export function CompanyDetail() {
                 <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1.5">
                   Preferred programmes
                 </p>
-                <ul className="space-y-1">
-                  {company.preferredProgrammes.map((p) => (
-                    <li
-                      key={p}
-                      className="flex items-center gap-2 text-sm text-gray-700"
-                    >
-                      <CheckCircle2 className="w-4 h-4 text-teal-500 shrink-0" />
-                      {p}
-                    </li>
-                  ))}
-                </ul>
+                {company.preferredProgrammes.length > 0 ? (
+                  <ul className="space-y-1">
+                    {company.preferredProgrammes.map((p) => (
+                      <li key={p} className="flex items-center gap-2 text-sm text-gray-700">
+                        <CheckCircle2 className="w-4 h-4 text-teal-500 shrink-0" />
+                        {p}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-sm text-gray-400">Not specified</p>
+                )}
               </div>
 
               {company.additionalRequirements && (
@@ -497,13 +648,10 @@ export function CompanyDetail() {
                   <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1.5">
                     Additional notes
                   </p>
-                  <p className="text-sm text-gray-700">
-                    {company.additionalRequirements}
-                  </p>
+                  <p className="text-sm text-gray-700">{company.additionalRequirements}</p>
                 </div>
               )}
 
-              {/* Application method preference */}
               <div>
                 <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1.5">
                   Application method
@@ -515,16 +663,13 @@ export function CompanyDetail() {
                 </p>
               </div>
 
-              {/* Available positions */}
               <div>
                 <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1.5">
                   Positions available
                 </p>
                 <p className="text-sm font-medium text-gray-900">
                   {company.availableSlots > 0
-                    ? `${company.availableSlots} position${
-                        company.availableSlots === 1 ? "" : "s"
-                      } left`
+                    ? `${company.availableSlots} position${company.availableSlots === 1 ? "" : "s"} left`
                     : "No positions currently available"}
                 </p>
               </div>
@@ -536,47 +681,38 @@ export function CompanyDetail() {
                 <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">
                   Postal address
                 </p>
-                <p className="text-sm text-gray-800 mt-0.5">
-                  {company.poBox}
-                </p>
+                <p className="text-sm text-gray-800 mt-0.5">{company.poBox ?? "Not provided"}</p>
               </div>
-              <button
-                onClick={copyPoBox}
-                className="flex items-center gap-1.5 text-sm text-teal-600 font-medium hover:text-teal-700 transition-colors"
-              >
-                {copied ? (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" /> Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4" /> Copy
-                  </>
-                )}
-              </button>
+              {company.poBox && (
+                <button
+                  onClick={copyPoBox}
+                  className="flex items-center gap-1.5 text-sm text-teal-600 font-medium hover:text-teal-700 transition-colors"
+                >
+                  {copied ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4" /> Copy
+                    </>
+                  )}
+                </button>
+              )}
             </div>
 
             {/* Social icons */}
-            {(socials.linkedin ||
-              socials.x ||
-              socials.instagram ||
-              socials.facebook) && (
+            {hasSocials && (
               <div className="flex items-center gap-3">
-                {socials.linkedin && (
-                  <SocialIcon href={socials.linkedin} Icon={Linkedin} />
-                )}
-                {socials.x && <SocialIcon href={socials.x} Icon={Twitter} />}
-                {socials.instagram && (
-                  <SocialIcon href={socials.instagram} Icon={Instagram} />
-                )}
-                {socials.facebook && (
-                  <SocialIcon href={socials.facebook} Icon={Facebook} />
-                )}
+                {linkedinUrl && <SocialIcon href={linkedinUrl} Icon={Linkedin} />}
+                {xUrl && <SocialIcon href={xUrl} Icon={Twitter} />}
+                {instagramUrl && <SocialIcon href={instagramUrl} Icon={Instagram} />}
+                {facebookUrl && <SocialIcon href={facebookUrl} Icon={Facebook} />}
               </div>
             )}
 
             {/* Sample application letter (students only) */}
-            {!isUniversity && (
+            {isStudent && (
               <button
                 onClick={() => setShowLetter(true)}
                 className="flex items-center gap-2 text-sm font-medium text-teal-600 hover:text-teal-700 transition-colors"
@@ -594,12 +730,8 @@ export function CompanyDetail() {
               <div className="flex items-start gap-2">
                 <MapPin className="w-5 h-5 text-teal-600 mt-0.5 shrink-0" />
                 <div>
-                  <p className="text-sm font-medium text-gray-900">
-                    {company.address}
-                  </p>
-                  <p className="text-sm text-gray-500 mt-0.5">
-                    {company.city}, {company.region}
-                  </p>
+                  <p className="text-sm font-medium text-gray-900">{company.address}</p>
+                  {cityRegion && <p className="text-sm text-gray-500 mt-0.5">{cityRegion}</p>}
                 </div>
               </div>
             </div>
@@ -618,9 +750,11 @@ export function CompanyDetail() {
                     <div className="w-10 h-10 rounded-full bg-teal-600 flex items-center justify-center shadow-lg">
                       <MapPin className="w-5 h-5 text-white" />
                     </div>
-                    <span className="text-xs font-medium text-gray-600 bg-white/80 px-2 py-0.5 rounded">
-                      {company.city}
-                    </span>
+                    {company.city && (
+                      <span className="text-xs font-medium text-gray-600 bg-white/80 px-2 py-0.5 rounded">
+                        {company.city}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -630,16 +764,16 @@ export function CompanyDetail() {
       </div>
 
       {/* ===== Sticky "I Applied Here" bar (mobile, students only) ===== */}
-      {!isUniversity && (
+      {isStudent && (
         <div className="fixed bottom-16 left-0 right-0 z-30 sm:hidden">
           <div className="mx-3 mb-1">
             <button
-              onClick={hasApplied ? undefined : handleApply}
-              disabled={hasApplied}
+              onClick={handleApply}
+              disabled={hasApplied || busyApply}
               className={`w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-semibold shadow-lg transition-colors ${
                 hasApplied
                   ? "bg-green-50 text-green-700 border border-green-200"
-                  : "bg-teal-600 text-white hover:bg-teal-700"
+                  : "bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-60"
               }`}
             >
               {hasApplied ? (
@@ -659,7 +793,7 @@ export function CompanyDetail() {
       )}
 
       {/* ===== "Contact my university" button (students only) ===== */}
-      {studentProfile && (
+      {isStudent && (
         <div className="fixed bottom-0 left-0 right-0 z-30 sm:hidden">
           <div className="mx-3 mb-3">
             {coordinatorWhatsApp ? (
@@ -705,6 +839,7 @@ export function CompanyDetail() {
               <button
                 onClick={() => setShowLetter(false)}
                 className="text-gray-400 hover:text-gray-600"
+                aria-label="Close"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -715,37 +850,39 @@ export function CompanyDetail() {
                   The Human Resources Manager
                   <br />
                   {company.name}
-                  <br />
-                  {company.poBox}
+                  {company.poBox && (
+                    <>
+                      <br />
+                      {company.poBox}
+                    </>
+                  )}
                 </p>
                 <p>Dear Sir/Madam,</p>
                 <p>
-                  I am writing to express my interest in the field placement
-                  opportunity at {company.name}. I am a{" "}
-                  {getString(studentProfile?.yearOfStudy) || "Year 3"} student pursuing{" "}
-                  {getString(studentProfile?.programme) || "Land Management and Valuation"}{" "}
-                  at {getString(studentProfile?.university) || "Ardhi University"}.
+                  I am writing to express my interest in the field placement opportunity at{" "}
+                  {company.name}. I am a {studentProfile?.yearOfStudy || "[your year]"} student
+                  pursuing {studentProfile?.course || "[your programme]"} at{" "}
+                  {studentProfile?.university || "[your university]"}.
                 </p>
                 <p>
-                  I am particularly drawn to {company.name} because of{" "}
-                  {company.tagline.toLowerCase()}. I believe the practical
-                  exposure would strengthen my understanding and contribute to
-                  my academic growth.
+                  {company.tagline
+                    ? `I am particularly drawn to ${company.name} because of ${company.tagline.toLowerCase()}. `
+                    : ""}
+                  I believe the practical exposure would strengthen my understanding and
+                  contribute to my academic growth.
                 </p>
                 <p>
-                  I have attached my application letter, curriculum vitae and
-                  student ID as required. I am available for the placement period
-                  and am eager to contribute while learning.
+                  I have attached my application letter, curriculum vitae and student ID as
+                  required. I am available for the placement period and am eager to contribute
+                  while learning.
                 </p>
                 <p>Thank you for your consideration.</p>
                 <p>
                   Sincerely,
                   <br />
-                  {getString(studentProfile?.fullName) || "Amina Hassan"}
+                  {studentProfile?.fullName || "[your full name]"}
                   <br />
-                  {getString(studentProfile?.registrationNumber) || "2022-04-01234"}
-                  <br />
-                  {getString(studentProfile?.phone) || "+255 762 110 458"}
+                  {studentProfile?.phone || "[your phone number]"}
                 </p>
               </div>
             </div>
@@ -788,12 +925,44 @@ function TabButton({
   );
 }
 
+// Renders an enabled link when href is a real value, a greyed-out span otherwise.
+function ActionLink({
+  href,
+  Icon,
+  label,
+  external = false,
+}: {
+  href: string | null;
+  Icon: ComponentType<{ className?: string }>;
+  label: string;
+  external?: boolean;
+}) {
+  if (!href) {
+    return (
+      <span className="flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-lg text-sm font-medium border border-gray-200 text-gray-300 cursor-not-allowed">
+        <Icon className="w-4 h-4" />
+        <span className="hidden xs:inline sm:inline">{label}</span>
+      </span>
+    );
+  }
+  return (
+    <a
+      href={href}
+      {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+      className="flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-lg text-sm font-medium border border-teal-600 text-teal-600 hover:bg-teal-50 transition-colors"
+    >
+      <Icon className="w-4 h-4" />
+      <span className="hidden xs:inline sm:inline">{label}</span>
+    </a>
+  );
+}
+
 function SocialIcon({
   href,
   Icon,
 }: {
   href: string;
-  Icon: React.ComponentType<{ className?: string }>;
+  Icon: ComponentType<{ className?: string }>;
 }) {
   return (
     <a

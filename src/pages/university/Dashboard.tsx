@@ -5,13 +5,8 @@ import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { useAuth } from "@/context/AuthContext";
-import {
-  doc,
-  onSnapshot,
-} from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import { signOut } from "firebase/auth";
-import { auth } from "@/lib/firebase";
+import { useApp } from "@/context/AppContext";
+import { supabase } from "@/lib/supabase";
 import {
   Eye,
   Bookmark,
@@ -26,80 +21,98 @@ import {
   Building2,
 } from "lucide-react";
 
+// Maps to the Supabase 'universities' table columns
 type UniversityProfileData = {
-  universityName?: string;
+  university_name?: string;
   acronym?: string;
-  universityType?: string;
-  tcuRegistrationNumber?: string;
-  yearEstablished?: number;
+  university_type?: string;
+  tcu_registration_number?: string;
+  year_established?: number;
   address?: string;
   phone?: string;
   website?: string;
-  coordinatorWhatsapp?: string | null;
-  logoUrl?: string | null;
+  coordinator_whatsapp?: string | null;
+  logo_url?: string | null;
   status?: string;
 };
 
+// Maps to the Supabase 'university_stats' table columns
 type UniversityStatsData = {
-  totalViews?: number;
-  totalSaves?: number;
-  totalApplied?: number;
+  total_views?: number;
+  total_saves?: number;
+  total_applied?: number;
 };
 
 export function UniversityDashboard() {
   const navigate = useNavigate();
-  const { firebaseUser, loading: authLoading } = useAuth();
+  const { user, loading: authLoading } = useAuth();
+  const { showToast } = useApp();
+
   const [profile, setProfile] = useState<UniversityProfileData | null>(null);
   const [statsData, setStatsData] = useState<UniversityStatsData | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(true);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!firebaseUser) {
+    if (!user) {
       setProfile(null);
       setLoadingProfile(false);
       return;
     }
 
+    let isMounted = true;
     setLoadingProfile(true);
-    const unsub = onSnapshot(
-      doc(db, "universities", firebaseUser.uid),
-      (snap) => {
-        if (snap.exists()) {
-          setProfile(snap.data() as UniversityProfileData);
-        } else {
-          setProfile(null);
-        }
-        setLoadingProfile(false);
-      },
-      (error) => {
-        console.error("University dashboard load error:", error);
-        setLoadingProfile(false);
+
+    async function fetchDashboardData() {
+      // 1. Fetch University Profile
+      const { data: profileData, error: profileError } = await supabase
+        .from("universities")
+        .select(
+          "university_name, acronym, university_type, tcu_registration_number, year_established, address, phone, website, coordinator_whatsapp, logo_url, status"
+        )
+        .eq("id", user.id)
+        .maybeSingle();
+
+      // 2. Fetch University Stats
+      const { data: statsDataResult, error: statsError } = await supabase
+        .from("university_stats")
+        .select("total_views, total_saves, total_applied")
+        .eq("university_id", user.id)
+        .maybeSingle();
+
+      if (!isMounted) return;
+
+      if (profileError) {
+        console.error("University dashboard load error:", profileError.message);
+      } else if (profileData) {
+        setProfile(profileData as UniversityProfileData);
+      } else {
+        setProfile(null);
       }
-    );
 
-    return unsub;
-  }, [firebaseUser]);
-
-  useEffect(() => {
-    if (!firebaseUser) return;
-
-    const unsub = onSnapshot(
-      doc(db, "universityStats", firebaseUser.uid),
-      (snap) => {
-        if (snap.exists()) {
-          setStatsData(snap.data() as UniversityStatsData);
-        } else {
-          setStatsData(null);
-        }
-      },
-      (error) => {
-        console.error("University stats load error:", error);
+      if (statsError) {
+        console.error("University stats load error:", statsError.message);
+      } else if (statsDataResult) {
+        setStatsData(statsDataResult as UniversityStatsData);
       }
-    );
 
-    return unsub;
-  }, [firebaseUser]);
+      setLoadingProfile(false);
+    }
+
+    void fetchDashboardData();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [user]);
+
+  async function handleLogout() {
+    try {
+      await supabase.auth.signOut();
+      navigate("/");
+    } catch {
+      showToast("Logout failed.", "error");
+    }
+  }
 
   if (authLoading || loadingProfile) {
     return (
@@ -111,7 +124,7 @@ export function UniversityDashboard() {
     );
   }
 
-  if (!firebaseUser) {
+  if (!user) {
     return (
       <CompanyLayout>
         <div className="max-w-md mx-auto px-4 py-20 text-center">
@@ -137,11 +150,11 @@ export function UniversityDashboard() {
     );
   }
 
-  const universityName = String(profile.universityName ?? "");
+  const universityName = String(profile.university_name ?? "");
   const acronym = String(profile.acronym ?? "");
-  const universityType = String(profile.universityType ?? "");
-  const tcuReg = String(profile.tcuRegistrationNumber ?? "");
-  const yearEstablished = Number(profile.yearEstablished ?? 0);
+  const universityType = String(profile.university_type ?? "");
+  const tcuReg = String(profile.tcu_registration_number ?? "");
+  const yearEstablished = Number(profile.year_established ?? 0);
   const address = String(profile.address ?? "Not set");
   const phone = String(profile.phone ?? "Not set");
 
@@ -150,9 +163,9 @@ export function UniversityDashboard() {
   const isPending = status === "pending";
   const isInactive = status === "suspended" || status === "rejected";
 
-  const totalViews = Number(statsData?.totalViews ?? 0);
-  const totalSaves = Number(statsData?.totalSaves ?? 0);
-  const totalApplied = Number(statsData?.totalApplied ?? 0);
+  const totalViews = Number(statsData?.total_views ?? 0);
+  const totalSaves = Number(statsData?.total_saves ?? 0);
+  const totalApplied = Number(statsData?.total_applied ?? 0);
 
   const totalStudentsOnPlatform = 0;
   const studentsFromYourUniversity = 0;
@@ -190,24 +203,9 @@ export function UniversityDashboard() {
     },
   ];
 
-  async function handleLogout() {
-    try {
-      await signOut(auth);
-      navigate("/");
-    } catch {
-      setToastMessage("Logout failed.");
-    }
-  }
-
   return (
     <CompanyLayout>
       <div className="max-w-6xl mx-auto px-4 py-8">
-        {toastMessage && (
-          <div className="mb-4 rounded-lg bg-gray-800 text-white text-sm px-4 py-2.5">
-            {toastMessage}
-          </div>
-        )}
-
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 mb-8">
           <div>
@@ -256,7 +254,7 @@ export function UniversityDashboard() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => navigate(`/university/${firebaseUser.uid}`)}
+              onClick={() => navigate(`/university/${user.id}`)}
             >
               <ExternalLink className="w-4 h-4" /> View Public Profile
             </Button>

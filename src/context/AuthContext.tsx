@@ -1,16 +1,121 @@
-import { createContext, useContext, useEffect, useRef, useState, ReactNode } from 'react';
-import { Session, User } from '@supabase/supabase-js';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import type { Session, User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 
-type Role = 'student' | 'company' | 'university' | 'admin' | null;
+export type Role = 'student' | 'company' | 'university' | 'admin' | null;
+type Profile = Record<string, unknown>;
+
+// ---------- Admin-session marker ----------
+export const ADMIN_SESSION_FLAG = 'admin_session_active';
+
+export function markAdminSession(): void {
+  try {
+    sessionStorage.setItem(ADMIN_SESSION_FLAG, 'true');
+  } catch {}
+}
+
+export function clearAdminSession(): void {
+  try {
+    sessionStorage.removeItem(ADMIN_SESSION_FLAG);
+  } catch {}
+}
+
+function hasAdminSession(): boolean {
+  try {
+    return sessionStorage.getItem(ADMIN_SESSION_FLAG) === 'true';
+  } catch {
+    return true;
+  }
+}
+
+// ---------- Identity lookup ----------
+
+interface Identity {
+  userId: string | null;
+  role: Role;
+  profile: Profile | null;
+  failed: boolean;
+}
+
+const EMPTY_IDENTITY: Identity = { userId: null, role: null, profile: null, failed: false };
+const RETRY_DELAY_MS = 400;
+
+// Every column on `students`, listed explicitly so a column added later
+// doesn't silently start flowing into `profile`.
+const STUDENT_COLUMNS =
+  'id, email, full_name, university, course, year_of_study, bio, skills, languages, phone, portfolio_url, expected_graduation_year, photo_url, featured_photo_urls, email_verified, created_at, updated_at';
+
+interface Lookup {
+  role: Exclude<Role, null>;
+  table: string;
+  error: { message: string } | null;
+  data: Profile | null;
+}
+
+async function detectIdentity(userId: string): Promise<Identity> {
+  const [admin, student, company, university] = await Promise.all([
+    supabase.from('admins').select('id, email, role').eq('id', userId).maybeSingle(),
+    supabase.from('students').select(STUDENT_COLUMNS).eq('id', userId).maybeSingle(),
+    supabase.from('companies').select('*').eq('id', userId).maybeSingle(),
+    supabase.from('universities').select('*').eq('id', userId).maybeSingle(),
+  ]);
+
+  const lookups: Lookup[] = [
+    { role: 'admin', table: 'admins', error: admin.error, data: admin.data as Profile | null },
+    { role: 'student', table: 'students', error: student.error, data: student.data as Profile | null },
+    { role: 'company', table: 'companies', error: company.error, data: company.data as Profile | null },
+    { role: 'university', table: 'universities', error: university.error, data: university.data as Profile | null },
+  ];
+
+  for (const lookup of lookups) {
+    if (lookup.error) {
+      console.error(`AuthContext: ${lookup.table} lookup failed —`, lookup.error.message);
+      return { userId, role: null, profile: null, failed: true };
+    }
+    if (lookup.data) {
+      return { userId, role: lookup.role, profile: lookup.data, failed: false };
+    }
+  }
+
+  return { userId, role: null, profile: null, failed: false };
+}
+
+async function detectIdentityWithRetry(userId: string): Promise<Identity> {
+  const first = await detectIdentity(userId);
+  if (!first.failed) return first;
+  await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+  return detectIdentity(userId);
+}
+
+function sameUser(a: User | null, b: User | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.email_confirmed_at === b.email_confirmed_at &&
+    a.updated_at === b.updated_at
+  );
+}
+
+// ---------- Context ----------
 
 interface AuthContextValue {
   session: Session | null;
   user: User | null;
   role: Role;
-  profile: Record<string, unknown> | null;
+  profile: Profile | null;
   emailVerified: boolean;
   loading: boolean;
+  identityError: boolean;
   refreshEmailVerified: () => Promise<boolean>;
   refreshProfile: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -23,162 +128,143 @@ const AuthContext = createContext<AuthContextValue>({
   profile: null,
   emailVerified: false,
   loading: true,
+  identityError: false,
   refreshEmailVerified: async () => false,
   refreshProfile: async () => {},
   signOut: async () => {},
 });
 
-async function detectRoleAndProfile(
-  userId: string
-): Promise<{ role: Role; profile: Record<string, unknown> | null }> {
-  const { data: admin, error: adminErr } = await supabase
-    .from('admins')
-    .select('*')
-    .eq('id', userId)
-    .maybeSingle();
-  if (adminErr) console.error('Admin query failed:', adminErr.message);
-  if (admin) return { role: 'admin', profile: admin };
-
-  const { data: student, error: studentErr } = await supabase
-    .from('students')
-    .select('*')
-    .eq('id', userId)
-    .maybeSingle();
-  if (studentErr) console.error('Student query failed:', studentErr.message);
-  if (student) return { role: 'student', profile: student };
-
-  const { data: company, error: companyErr } = await supabase
-    .from('companies')
-    .select('*')
-    .eq('id', userId)
-    .maybeSingle();
-  if (companyErr) console.error('Company query failed:', companyErr.message);
-  if (company) return { role: 'company', profile: company };
-
-  const { data: university, error: universityErr } = await supabase
-    .from('universities')
-    .select('*')
-    .eq('id', userId)
-    .maybeSingle();
-  if (universityErr) console.error('University query failed:', universityErr.message);
-  if (university) return { role: 'university', profile: university };
-
-  return { role: null, profile: null };
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
-  const [role, setRole] = useState<Role>(null);
-  const [profile, setProfile] = useState<Record<string, unknown> | null>(null);
-  const [emailVerified, setEmailVerified] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const userIdRef = useRef<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [identity, setIdentity] = useState<Identity>(EMPTY_IDENTITY);
+  const loadSeqRef = useRef(0);
+  const staleAdminSignOutRef = useRef(false);
 
-  async function loadRoleAndProfile(currentUser: User) {
-    setEmailVerified(!!currentUser.email_confirmed_at);
-    const { role: detectedRole, profile: detectedProfile } =
-      await detectRoleAndProfile(currentUser.id);
-    setRole(detectedRole);
-    setProfile(detectedProfile);
-  }
+  const userId = user?.id ?? null;
 
-    useEffect(() => {
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
-      userIdRef.current = session?.user?.id ?? null;
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) await loadRoleAndProfile(session.user);
-      setLoading(false);
-    });
+  useEffect(() => {
+    let cancelled = false;
+
+    supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) console.error('AuthContext: getSession failed —', error.message);
+        setSession(data.session);
+        setUser((prev) => (sameUser(prev, data.session?.user ?? null) ? prev : data.session?.user ?? null));
+        setAuthReady(true);
+      })
+      .catch((err: unknown) => {
+        console.error('AuthContext: getSession threw —', err);
+        if (!cancelled) setAuthReady(true);
+      });
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, newSession) => {
+    } = supabase.auth.onAuthStateChange((_event, newSession) => {
       setSession(newSession);
-      setUser(newSession?.user ?? null);
-
-      const newId = newSession?.user?.id ?? null;
-
-      if (event === 'TOKEN_REFRESHED' || newId === userIdRef.current) {
-        if (event === 'USER_UPDATED' && newSession?.user) {
-          setEmailVerified(!!newSession.user.email_confirmed_at);
-        }
-        return;
-      }
-
-      userIdRef.current = newId;
-
-      if (!newSession?.user) {
-        setRole(null);
-        setProfile(null);
-        setEmailVerified(false);
-        setLoading(false);
-        return;
-      }
-
-      setLoading(true);
-      const signedInUser = newSession.user;
-      setTimeout(async () => {
-        await loadRoleAndProfile(signedInUser);
-        setLoading(false);
-      }, 0);
+      setUser((prev) => (sameUser(prev, newSession?.user ?? null) ? prev : newSession?.user ?? null));
+      setAuthReady(true);
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      cancelled = true;
+      subscription.unsubscribe();
+    };
   }, []);
-    // Admin sessions must not survive a browser restart.
-  // The login page sets `admin_session_active` in sessionStorage on a fresh login.
-  // If the app loads an admin role but that marker is missing, the session is stale —
-  // sign the admin out and clear all state.
-  useEffect(() => {
-    if (role === "admin" && !sessionStorage.getItem("admin_session_active")) {
-      supabase.auth.signOut().finally(() => {
-        setSession(null);
-        setUser(null);
-        setRole(null);
-        setProfile(null);
-        setEmailVerified(false);
-      });
-    }
-  }, [role]);
 
-  const refreshEmailVerified = async (): Promise<boolean> => {
+  useEffect(() => {
+    if (!authReady) return;
+
+    if (!userId) {
+      setIdentity(EMPTY_IDENTITY);
+      return;
+    }
+
+    const seq = ++loadSeqRef.current;
+    let cancelled = false;
+
+    detectIdentityWithRetry(userId).then((next) => {
+      if (cancelled || seq !== loadSeqRef.current) return;
+      setIdentity(next);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, userId]);
+
+  const identityResolved = userId !== null && identity.userId === userId;
+  const loading = !authReady || (userId !== null && !identityResolved);
+  const role: Role = identityResolved ? identity.role : null;
+  const profile = identityResolved ? identity.profile : null;
+  const identityError = identityResolved && identity.failed;
+  const emailVerified = !!user?.email_confirmed_at;
+
+  useEffect(() => {
+    if (loading || role !== 'admin') return;
+    if (hasAdminSession()) {
+      staleAdminSignOutRef.current = false;
+      return;
+    }
+    if (staleAdminSignOutRef.current) return;
+    staleAdminSignOutRef.current = true;
+    void supabase.auth.signOut().then(({ error }) => {
+      if (error) console.error('AuthContext: stale admin sign-out failed —', error.message);
+    });
+  }, [loading, role]);
+
+  const refreshEmailVerified = useCallback(async (): Promise<boolean> => {
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) return false;
-    const verified = !!data.user.email_confirmed_at;
-    setEmailVerified(verified);
-    setUser(data.user);
-    return verified;
-  };
-  const refreshProfile = async (): Promise<void> => {
-    if (!user) return;
-    await loadRoleAndProfile(user);
-  };
-  
-  
+    setUser((prev) => (sameUser(prev, data.user) ? prev : data.user));
+    return !!data.user.email_confirmed_at;
+  }, []);
 
-  const signOut = async () => {
-    await supabase.auth.signOut();
-  };
+  const refreshProfile = useCallback(async (): Promise<void> => {
+    if (!userId) return;
+    const seq = ++loadSeqRef.current;
+    const next = await detectIdentityWithRetry(userId);
+    if (seq !== loadSeqRef.current) return;
+    setIdentity(next);
+  }, [userId]);
 
-  return (
-     <AuthContext.Provider
-      value={{
-        session,
-        user,
-        role,
-        profile,
-        emailVerified,
-        loading,
-        refreshEmailVerified,
-        refreshProfile,
-        signOut,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+  const signOut = useCallback(async (): Promise<void> => {
+    clearAdminSession();
+    const { error } = await supabase.auth.signOut();
+    if (error) console.error('AuthContext: signOut failed —', error.message);
+  }, []);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      session,
+      user,
+      role,
+      profile,
+      emailVerified,
+      loading,
+      identityError,
+      refreshEmailVerified,
+      refreshProfile,
+      signOut,
+    }),
+    [
+      session,
+      user,
+      role,
+      profile,
+      emailVerified,
+      loading,
+      identityError,
+      refreshEmailVerified,
+      refreshProfile,
+      signOut,
+    ],
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export const useAuth = () => useContext(AuthContext);

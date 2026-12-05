@@ -31,24 +31,34 @@ type FirestoreCompany = {
   coverUrl?: string | null;
   logoUrl?: string | null;
   status?: string;
+  eligible_years?: string[];
 };
 
 type StudentProfileData = {
   yearOfStudy?: string;
+  year_of_study?: string;
 };
 
 export function Explore() {
-  const { companies, loading } = useData();
+  // We now pull in recommendedCompanies and isPersonalised from the DataContext
+  const { companies, recommendedCompanies, isPersonalised, loading } = useData();
   const { role, profile } = useAuth();
 
   const isUniversity = role === "university";
-  const studentYear = (profile as StudentProfileData | null)?.yearOfStudy ?? null;
+  const studentYear =
+    (profile as StudentProfileData | null)?.yearOfStudy ??
+    (profile as StudentProfileData | null)?.year_of_study ??
+    null;
 
   const [search, setSearch] = useState("");
   const [activeCategory, setActiveCategory] = useState<Category | "All">("All");
+  const [showAll, setShowAll] = useState(false);
+
+  // Determine which list to filter from based on the new progressive profiling logic
+  const baseList = isPersonalised && !showAll ? recommendedCompanies : companies;
 
   const filtered = useMemo(() => {
-    return (companies as FirestoreCompany[]).filter((c) => {
+    return (baseList as FirestoreCompany[]).filter((c) => {
       const name = String(c.companyName ?? c.name ?? "");
       const categories = Array.isArray(c.categories)
         ? c.categories.map(String)
@@ -63,7 +73,7 @@ export function Explore() {
 
       return matchesSearch && matchesCategory;
     });
-  }, [companies, search, activeCategory]);
+  }, [baseList, search, activeCategory]);
 
   const Layout = isUniversity ? UniversityBrowseLayout : StudentLayout;
 
@@ -77,6 +87,23 @@ export function Explore() {
             {filtered.length} {filtered.length === 1 ? "company" : "companies"} offering field placements
           </p>
         </div>
+
+        {/* New Progressive Profiling Toggle */}
+        {isPersonalised && (
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-xl bg-teal-50 border border-teal-100 px-4 py-3">
+            <p className="text-sm text-teal-800">
+              {showAll
+                ? "Showing all companies."
+                : `Showing ${recommendedCompanies.length} ${recommendedCompanies.length === 1 ? "company that accepts" : "companies that accept"} your course and year.`}
+            </p>
+            <button
+              onClick={() => setShowAll((v) => !v)}
+              className="shrink-0 text-sm font-medium text-teal-700 hover:underline"
+            >
+              {showAll ? "Show matches only" : "Show all companies"}
+            </button>
+          </div>
+        )}
 
         {/* Sticky search + filters */}
         <div className="sticky top-16 z-20 -mx-4 px-4 py-3 bg-gray-50/95 backdrop-blur-sm">
@@ -140,9 +167,12 @@ export function Explore() {
                 category: category as Category,
               } as unknown as Company;
 
-              const eligibleYears = Array.isArray(c.eligibleYears)
-                ? c.eligibleYears.map(String)
-                : [];
+              // Handle both camelCase and snake_case for eligible years
+              const eligibleYears = Array.isArray(c.eligible_years) 
+                ? c.eligible_years.map(String) 
+                : Array.isArray(c.eligibleYears) 
+                  ? c.eligibleYears.map(String) 
+                  : [];
 
               const matchesYear =
                 !isUniversity &&
@@ -167,6 +197,14 @@ export function Explore() {
             <p className="text-sm text-gray-400 mt-1">
               Try a different search or category filter.
             </p>
+            {isPersonalised && !showAll && (
+               <button
+                 onClick={() => setShowAll(true)}
+                 className="mt-4 text-sm font-medium text-teal-600 hover:underline"
+               >
+                 Show all companies instead
+               </button>
+            )}
           </div>
         )}
       </div>

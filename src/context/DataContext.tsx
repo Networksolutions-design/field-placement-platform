@@ -1,6 +1,20 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
+import {
+  companyMatchesStudent,
+  isStudentProfileComplete,
+  readAcademicProfile,
+} from '../utils/studentProfile';
 
 export interface CompanySocials {
   linkedin: string | null;
@@ -62,23 +76,34 @@ export interface Category {
 }
 
 interface DataContextValue {
+  // Every approved company. Saved, Applied and detail lookups rely on this
+  // being unfiltered, so it must never be narrowed by the student's profile.
   companies: Company[];
+  // The Explore feed: approved companies matching the student's course and
+  // year when their profile is complete, otherwise the same as `companies`.
+  recommendedCompanies: Company[];
+  // True when `recommendedCompanies` is actually being filtered.
+  isPersonalised: boolean;
   universities: University[];
   categories: Category[];
   savedCompanyIds: string[];
   appliedCompanyIds: string[];
   letterTemplate: string;
   loading: boolean;
+  refreshStudentData: () => Promise<void>;
 }
 
 const DataContext = createContext<DataContextValue>({
   companies: [],
+  recommendedCompanies: [],
+  isPersonalised: false,
   universities: [],
   categories: [],
   savedCompanyIds: [],
   appliedCompanyIds: [],
   letterTemplate: '',
   loading: true,
+  refreshStudentData: async () => {},
 });
 
 function asStringArray(value: unknown): string[] {
@@ -171,7 +196,7 @@ const UNIVERSITY_COLUMNS =
   'id, university_name, acronym, tcu_registration_number, university_type, year_established, address, po_box, phone, website, coordinator_whatsapp, logo_url';
 
 export function DataProvider({ children }: { children: ReactNode }) {
-  const { user, role } = useAuth();
+  const { user, role, profile } = useAuth();
   const [companies, setCompanies] = useState<Company[]>([]);
   const [universities, setUniversities] = useState<University[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -180,6 +205,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [letterTemplate, setLetterTemplate] = useState('');
   const [loading, setLoading] = useState(true);
 
+  // Public data: fetched once on mount.
   useEffect(() => {
     const isMountedRef = { current: true };
 
@@ -237,53 +263,76 @@ export function DataProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Student-specific lists (saved / applied).
+  const isProviderMountedRef = useRef(true);
   useEffect(() => {
-    const isMountedRef = { current: true };
+    isProviderMountedRef.current = true;
+    return () => {
+      isProviderMountedRef.current = false;
+    };
+  }, []);
 
-    async function loadStudentData() {
-      if (!user || role !== 'student') {
-        setSavedCompanyIds([]);
-        setAppliedCompanyIds([]);
-        return;
-      }
+  const userId = user?.id ?? null;
 
-      const [savedRes, appliedRes] = await Promise.all([
-        supabase.from('saved_companies').select('company_id').eq('student_id', user.id),
-        supabase.from('applications').select('company_id').eq('student_id', user.id),
-      ]);
-
-      if (!isMountedRef.current) return;
-
-      if (savedRes.error) {
-        console.error('DataContext: failed to load saved companies —', savedRes.error.message);
-      } else {
-        setSavedCompanyIds(savedRes.data.map((row) => row.company_id as string));
-      }
-
-      if (appliedRes.error) {
-        console.error('DataContext: failed to load applications —', appliedRes.error.message);
-      } else {
-        setAppliedCompanyIds(appliedRes.data.map((row) => row.company_id as string));
-      }
+  const refreshStudentData = useCallback(async (): Promise<void> => {
+    if (!userId || role !== 'student') {
+      setSavedCompanyIds([]);
+      setAppliedCompanyIds([]);
+      return;
     }
 
-    loadStudentData();
+    const [savedRes, appliedRes] = await Promise.all([
+      supabase.from('saved_companies').select('company_id').eq('student_id', userId),
+      supabase.from('applications').select('company_id').eq('student_id', userId),
+    ]);
 
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, [user, role]);
+    if (!isProviderMountedRef.current) return;
+
+    if (savedRes.error) {
+      console.error('DataContext: failed to load saved companies —', savedRes.error.message);
+    } else {
+      setSavedCompanyIds(savedRes.data.map((row) => row.company_id as string));
+    }
+
+    if (appliedRes.error) {
+      console.error('DataContext: failed to load applications —', appliedRes.error.message);
+    } else {
+      setAppliedCompanyIds(appliedRes.data.map((row) => row.company_id as string));
+    }
+  }, [userId, role]);
+
+  useEffect(() => {
+    void refreshStudentData();
+  }, [refreshStudentData]);
+
+  // Progressive profiling: once a student has given their course and year,
+  // Explore defaults to companies that accept them. This is derived from the
+  // full list, never a replacement for it, so Saved, Applied and detail
+  // lookups keep working for companies that don't match. Everyone else
+  // (incomplete profiles, universities) gets the full list.
+  const academic = useMemo(() => readAcademicProfile(profile), [profile]);
+  const isPersonalised = role === 'student' && isStudentProfileComplete(profile);
+  const recommendedCompanies = useMemo(
+    () =>
+      isPersonalised
+        ? companies.filter((company) => companyMatchesStudent(company, academic))
+        : companies,
+    [companies, isPersonalised, academic],
+  );
 
   return (
     <DataContext.Provider
       value={{
         companies,
+        recommendedCompanies,
+        isPersonalised,
         universities,
         categories,
         savedCompanyIds,
         appliedCompanyIds,
         letterTemplate,
         loading,
+        refreshStudentData,
       }}
     >
       {children}
