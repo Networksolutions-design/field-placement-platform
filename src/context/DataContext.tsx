@@ -15,6 +15,17 @@ import {
   isStudentProfileComplete,
   readAcademicProfile,
 } from '../utils/studentProfile';
+import {
+  OPPORTUNITY_TYPES,
+  COURSE_LEVELS,
+  COST_TYPES,
+  type InternationalOpportunity,
+  type CapacityCourse,
+  type OpportunityType,
+  type CourseLevel,
+  type CostType,
+} from '../types';
+import { todayISO } from '../utils/dates';
 
 export interface CompanySocials {
   linkedin: string | null;
@@ -76,13 +87,8 @@ export interface Category {
 }
 
 interface DataContextValue {
-  // Every approved company. Saved, Applied and detail lookups rely on this
-  // being unfiltered, so it must never be narrowed by the student's profile.
   companies: Company[];
-  // The Explore feed: approved companies matching the student's course and
-  // year when their profile is complete, otherwise the same as `companies`.
   recommendedCompanies: Company[];
-  // True when `recommendedCompanies` is actually being filtered.
   isPersonalised: boolean;
   universities: University[];
   categories: Category[];
@@ -91,6 +97,13 @@ interface DataContextValue {
   letterTemplate: string;
   loading: boolean;
   refreshStudentData: () => Promise<void>;
+  // Student Hub Additions
+  internationalOpportunities: InternationalOpportunity[];
+  capacityCourses: CapacityCourse[];
+  savedOpportunityIds: string[];
+  hubLoading: boolean;
+  hubError: boolean;
+  toggleSavedOpportunity: (opportunityId: string) => Promise<'saved' | 'removed' | 'error'>;
 }
 
 const DataContext = createContext<DataContextValue>({
@@ -104,6 +117,13 @@ const DataContext = createContext<DataContextValue>({
   letterTemplate: '',
   loading: true,
   refreshStudentData: async () => {},
+  // Student Hub Defaults
+  internationalOpportunities: [],
+  capacityCourses: [],
+  savedOpportunityIds: [],
+  hubLoading: true,
+  hubError: false,
+  toggleSavedOpportunity: async () => 'error',
 });
 
 function asStringArray(value: unknown): string[] {
@@ -195,6 +215,80 @@ const COMPANY_COLUMNS =
 const UNIVERSITY_COLUMNS =
   'id, university_name, acronym, tcu_registration_number, university_type, year_established, address, po_box, phone, website, coordinator_whatsapp, logo_url';
 
+const INTERNATIONAL_COLUMNS =
+  'id, title, organization, opportunity_type, description, country, deadline, funding, eligibility, link_url';
+
+const CAPACITY_COLUMNS =
+  'id, title, provider, category, description, level, duration, cost_type, offers_certificate, link_url, expiration_date';
+
+interface RawInternationalRow {
+  id: string;
+  title: string;
+  organization: string;
+  opportunity_type: string;
+  description: string | null;
+  country: string | null;
+  deadline: string | null;
+  funding: string | null;
+  eligibility: string | null;
+  link_url: string;
+}
+
+interface RawCapacityRow {
+  id: string;
+  title: string;
+  provider: string;
+  category: string | null;
+  description: string | null;
+  level: string;
+  duration: string | null;
+  cost_type: string;
+  offers_certificate: boolean;
+  link_url: string;
+  expiration_date: string | null;
+}
+
+function isOpportunityType(value: string): value is OpportunityType {
+  return (OPPORTUNITY_TYPES as readonly string[]).includes(value);
+}
+function isCourseLevel(value: string): value is CourseLevel {
+  return (COURSE_LEVELS as readonly string[]).includes(value);
+}
+function isCostType(value: string): value is CostType {
+  return (COST_TYPES as readonly string[]).includes(value);
+}
+
+function mapInternationalRow(row: RawInternationalRow): InternationalOpportunity {
+  return {
+    id: row.id,
+    title: row.title,
+    organization: row.organization,
+    opportunity_type: isOpportunityType(row.opportunity_type) ? row.opportunity_type : 'other',
+    description: row.description,
+    country: row.country,
+    deadline: row.deadline,
+    funding: row.funding,
+    eligibility: row.eligibility,
+    link_url: row.link_url,
+  };
+}
+
+function mapCapacityRow(row: RawCapacityRow): CapacityCourse {
+  return {
+    id: row.id,
+    title: row.title,
+    provider: row.provider,
+    category: row.category,
+    description: row.description,
+    level: isCourseLevel(row.level) ? row.level : 'all',
+    duration: row.duration,
+    cost_type: isCostType(row.cost_type) ? row.cost_type : 'free',
+    offers_certificate: row.offers_certificate,
+    link_url: row.link_url,
+    expiration_date: row.expiration_date,
+  };
+}
+
 export function DataProvider({ children }: { children: ReactNode }) {
   const { user, role, profile } = useAuth();
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -204,6 +298,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [appliedCompanyIds, setAppliedCompanyIds] = useState<string[]>([]);
   const [letterTemplate, setLetterTemplate] = useState('');
   const [loading, setLoading] = useState(true);
+
+  // Student Hub State
+  const [internationalOpportunities, setInternationalOpportunities] = useState<InternationalOpportunity[]>([]);
+  const [capacityCourses, setCapacityCourses] = useState<CapacityCourse[]>([]);
+  const [savedOpportunityIds, setSavedOpportunityIds] = useState<string[]>([]);
+  const [hubLoading, setHubLoading] = useState(true);
+  const [hubError, setHubError] = useState(false);
 
   // Public data: fetched once on mount.
   useEffect(() => {
@@ -263,6 +364,57 @@ export function DataProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Student Hub: Fetch international opportunities and capacity building
+  useEffect(() => {
+    if (role !== 'student') return;
+    let cancelled = false;
+    setHubLoading(true);
+    setHubError(false);
+
+    async function loadHubData() {
+      const today = todayISO();
+      const [intlRes, capRes] = await Promise.all([
+        supabase
+          .from('international_opportunities')
+          .select(INTERNATIONAL_COLUMNS)
+          .eq('is_active', true)
+          .order('deadline', { ascending: true, nullsFirst: false }),
+        supabase
+          .from('capacity_building')
+          .select(CAPACITY_COLUMNS)
+          .eq('is_active', true)
+          .or(`expiration_date.is.null,expiration_date.gte.${today}`)
+          .order('title'),
+      ]);
+
+      if (cancelled) return;
+
+      let failed = false;
+
+      if (intlRes.error) {
+        console.error('DataContext: failed to load international opportunities —', intlRes.error.message);
+        failed = true;
+      } else {
+        setInternationalOpportunities((intlRes.data as RawInternationalRow[]).map(mapInternationalRow));
+      }
+
+      if (capRes.error) {
+        console.error('DataContext: failed to load capacity courses —', capRes.error.message);
+        failed = true;
+      } else {
+        setCapacityCourses((capRes.data as RawCapacityRow[]).map(mapCapacityRow));
+      }
+
+      setHubError(failed);
+      setHubLoading(false);
+    }
+
+    void loadHubData();
+    return () => {
+      cancelled = true;
+    };
+  }, [role]);
+
   // Student-specific lists (saved / applied).
   const isProviderMountedRef = useRef(true);
   useEffect(() => {
@@ -278,12 +430,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
     if (!userId || role !== 'student') {
       setSavedCompanyIds([]);
       setAppliedCompanyIds([]);
+      setSavedOpportunityIds([]);
       return;
     }
 
-    const [savedRes, appliedRes] = await Promise.all([
+    const [savedRes, appliedRes, savedOppRes] = await Promise.all([
       supabase.from('saved_companies').select('company_id').eq('student_id', userId),
       supabase.from('applications').select('company_id').eq('student_id', userId),
+      supabase.from('saved_opportunities').select('opportunity_id').eq('student_id', userId),
     ]);
 
     if (!isProviderMountedRef.current) return;
@@ -299,11 +453,61 @@ export function DataProvider({ children }: { children: ReactNode }) {
     } else {
       setAppliedCompanyIds(appliedRes.data.map((row) => row.company_id as string));
     }
+
+    if (savedOppRes.error) {
+      console.error('DataContext: failed to load saved opportunities —', savedOppRes.error.message);
+    } else {
+      setSavedOpportunityIds(savedOppRes.data.map((row) => row.opportunity_id as string));
+    }
   }, [userId, role]);
 
   useEffect(() => {
     void refreshStudentData();
   }, [refreshStudentData]);
+
+  const toggleSavedOpportunity = useCallback(
+    async (opportunityId: string): Promise<'saved' | 'removed' | 'error'> => {
+      if (!userId || role !== 'student') return 'error';
+
+      const wasSaved = savedOpportunityIds.includes(opportunityId);
+
+      // Optimistic update
+      setSavedOpportunityIds((prev) =>
+        wasSaved
+          ? prev.filter((id) => id !== opportunityId)
+          : prev.includes(opportunityId)
+            ? prev
+            : [...prev, opportunityId],
+      );
+
+      const { error } = wasSaved
+        ? await supabase
+            .from('saved_opportunities')
+            .delete()
+            .eq('student_id', userId)
+            .eq('opportunity_id', opportunityId)
+        : await supabase
+            .from('saved_opportunities')
+            .insert({ student_id: userId, opportunity_id: opportunityId });
+
+      // 23505 = already saved (stale local state). The end state is what we wanted.
+      if (error && !(error.code === '23505' && !wasSaved)) {
+        console.error('DataContext: toggle saved opportunity failed —', error.message);
+        // Roll back
+        setSavedOpportunityIds((prev) =>
+          wasSaved
+            ? prev.includes(opportunityId)
+              ? prev
+              : [...prev, opportunityId]
+            : prev.filter((id) => id !== opportunityId),
+        );
+        return 'error';
+      }
+
+      return wasSaved ? 'removed' : 'saved';
+    },
+    [userId, role, savedOpportunityIds],
+  );
 
   // Progressive profiling: once a student has given their course and year,
   // Explore defaults to companies that accept them. This is derived from the
@@ -333,6 +537,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
         letterTemplate,
         loading,
         refreshStudentData,
+        // Student Hub
+        internationalOpportunities,
+        capacityCourses,
+        savedOpportunityIds,
+        hubLoading,
+        hubError,
+        toggleSavedOpportunity,
       }}
     >
       {children}

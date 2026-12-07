@@ -1,151 +1,45 @@
-export type Category =
-  | "Valuation"
-  | "Land Surveying"
-  | "GIS & Mapping"
-  | "Real Estate"
-  | "Construction"
-  | "Accounting"
-  | "IT"
-  | "Engineering";
+// ---------- Student Hub ----------
 
-export type YearOfStudy =
-  | "Year 1"
-  | "Year 2"
-  | "Year 3"
-  | "Year 4"
-  | "Year 5"
-  | "Postgraduate";
+export const OPPORTUNITY_TYPES = [
+  "scholarship",
+  "summit",
+  "fellowship",
+  "internship",
+  "conference",
+  "exchange",
+  "other",
+] as const;
+export type OpportunityType = (typeof OPPORTUNITY_TYPES)[number];
 
-export type ApplicationStatus =
-  | "pending"
-  | "accepted"
-  | "rejected"
-  | "withdrawn";
+export const COURSE_LEVELS = ["beginner", "intermediate", "advanced", "all"] as const;
+export type CourseLevel = (typeof COURSE_LEVELS)[number];
 
-export interface SocialLinks {
-  twitter?: string;
-  linkedin?: string;
-  instagram?: string;
-  facebook?: string;
-}
+export const COST_TYPES = ["free", "paid", "freemium"] as const;
+export type CostType = (typeof COST_TYPES)[number];
 
-export interface ContactInfo {
-  email: string;
-  phone: string;
-  whatsapp: string;
-  website?: string;
-  contactPerson: string;
-  poBox: string;
-}
-
-export interface Location {
-  city: string;
-  region: string;
-  address: string;
-}
-
-export interface TrainingDetails {
-  duration: string;
-  stipend: string;
-  slotsAvailable: number;
-  applicationDeadline: string;
-  requirements: string[];
-}
-
-export type CompanyStatus = "live" | "pending" | "inactive";
-export type InstitutionType = "company" | "university";
-
-export interface Company {
+export interface InternationalOpportunity {
   id: string;
-  name: string;
-  tagline: string;
-  category: Category;
-  establishedYear: number;
-  verified: boolean;
-  description: string;
-  location: Location;
-  acceptedYears: YearOfStudy[];
-  preferredProgrammes: string[];
-  contactInfo: ContactInfo;
-  socialLinks: SocialLinks;
-  trainingDetails: TrainingDetails;
-  rating: number;
-  reviewCount: number;
-  logoColor: string;
-  logoUrl: string;
-  coverUrl: string;
-  status: CompanyStatus;
-  additionalRequirements: string;
-  adminViewed?: boolean;
-  registeredByAdmin?: boolean;
-  type: InstitutionType;
+  title: string;
+  organization: string;
+  opportunity_type: OpportunityType;
+  description: string | null;
+  country: string | null;
+  deadline: string | null; // 'YYYY-MM-DD', null = no fixed deadline
+  funding: string | null;
+  eligibility: string | null;
+  link_url: string;
 }
 
-export interface University {
+export interface CapacityCourse {
   id: string;
-  name: string;
-  acronym: string;
-  tcuRegistrationNumber: string;
-  universityType: "Public" | "Private";
-  establishedYear: number;
-  email: string;
-  password: string;
-  address: string;
-  poBox: string;
-  phone: string;
-  website: string;
-  logoUrl: string;
-  logoColor: string;
-  status: CompanyStatus;
-  verified: boolean;
-  adminViewed?: boolean;
-  registeredByAdmin?: boolean;
-  type: InstitutionType;
-  coordinatorWhatsApp?: string;
-}
-
-export interface Student {
-  id: string;
-  fullName: string;
-  email: string;
-  password: string;
-  university: string;
-  programme: string;
-  yearOfStudy: YearOfStudy;
-  registrationNumber: string;
-  phone: string;
-  location: { city: string; region: string };
-  bio: string;
-  avatarUrl: string;
-  skills: string[];
-  interests: string[];
-  cvUrl: string;
-  completedOnboarding: boolean;
-  expectedGraduationYear?: string;
-  languages?: string[];
-  portfolioUrl?: string;
-  photos?: string[];
-}
-
-export interface Application {
-  id: string;
-  companyId: string;
-  studentId: string;
-  status: ApplicationStatus;
-  appliedAt: string;
-  coverLetter: string;
-  documents: string[];
-}
-
-export interface CompanyDashboardStats {
-  total: number;
-  pending: number;
-  accepted: number;
-  rejected: number;
-}
-
-export interface Toast {
-  id: string;
-  message: string;
-  type: "success" | "error" | "info";
+  title: string;
+  provider: string;
+  category: string | null;
+  description: string | null;
+  level: CourseLevel;
+  duration: string | null;
+  cost_type: CostType;
+  offers_certificate: boolean;
+  link_url: string;
+  expiration_date: string | null; // 'YYYY-MM-DD', null = never expires
 }

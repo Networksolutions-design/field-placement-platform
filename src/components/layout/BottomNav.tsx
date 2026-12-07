@@ -1,9 +1,10 @@
 import { Link, useLocation } from "react-router-dom";
-import { Compass, Bookmark, User } from "lucide-react";
+import { Compass, Bookmark, User, HelpCircle } from "lucide-react";
 
 const navItems = [
   { to: "/explore", label: "Explore", icon: Compass },
   { to: "/saved", label: "Saved", icon: Bookmark },
+  { to: "/help", label: "Help", icon: HelpCircle },
   { to: "/profile", label: "Profile", icon: User },
 ];
 

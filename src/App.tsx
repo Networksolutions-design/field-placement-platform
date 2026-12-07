@@ -28,14 +28,15 @@ import { Explore } from "@/pages/student/Explore";
 import { StudentProfile } from "@/pages/student/Profile";
 import { InstitutionRegister } from "@/pages/institution/Register";
 import { UniversityDashboard } from "@/pages/university/Dashboard";
+import { International } from "@/pages/student/International";
+import { Capacity } from "@/pages/student/Capacity";
 import { Terms } from "@/pages/Terms";
 import { Privacy } from "@/pages/Privacy";
 import { PlaceholderPage } from "@/pages/Placeholder";
+import { Help } from "./pages/student/Help";
 
 type AppRole = Exclude<Role, null>;
 
-// Where each role lands. Used for every "wrong place" redirect, so nothing
-// ever defaults to /explore by accident.
 function homeFor(role: AppRole): string {
   if (role === "admin") return "/admin/dashboard";
   if (role === "company") return "/company/dashboard";
@@ -71,8 +72,6 @@ function CenteredMessage({
   );
 }
 
-// Signed in, but the role lookup itself failed (network, JWT, etc.). We don't
-// guess a role, and we don't spin forever.
 function IdentityErrorScreen() {
   const { refreshProfile, signOut } = useAuth();
   const [retrying, setRetrying] = useState(false);
@@ -105,7 +104,6 @@ function IdentityErrorScreen() {
   );
 }
 
-// Signed in and the lookups succeeded, but this account has no profile row.
 function NoProfileScreen() {
   const { signOut } = useAuth();
   return (
@@ -128,8 +126,6 @@ function SessionGuard({ children }: { children: ReactNode }) {
   const location = useLocation();
   const path = location.pathname;
 
-  // `loading` is derived in AuthContext: it is true until the role for the
-  // CURRENT user has been resolved, so nothing below can run on a stale role.
   if (loading) return <FullScreenLoader />;
   if (!user) return <>{children}</>;
 
@@ -158,9 +154,6 @@ function SessionGuard({ children }: { children: ReactNode }) {
     return <>{children}</>;
   }
 
-  // A null role (lookup failed, or no profile row) makes none of the branches
-  // below match, so no redirect happens on an unknown role. RequireRole shows
-  // the right screen on protected routes.
   if (role === "student") {
     if (
       path === "/" ||
@@ -168,8 +161,6 @@ function SessionGuard({ children }: { children: ReactNode }) {
       path.startsWith("/student/signup") ||
       path === "/verify-email"
     ) {
-      // Students who haven't given their university, course and year go
-      // straight to onboarding instead of bouncing through /explore.
       const target = isStudentProfileComplete(profile) ? "/explore" : "/student/onboarding";
       return <Navigate to={target} replace />;
     }
@@ -203,7 +194,6 @@ function RequireRole({
   if (loading) return <FullScreenLoader />;
 
   if (!user) {
-    // Admin-only routes send signed-out visitors to the admin login.
     const loginPath =
       allowedRoles.length === 1 && allowedRoles[0] === "admin" ? "/admin/login" : "/";
     return <Navigate to={loginPath} replace state={{ from: location }} />;
@@ -231,11 +221,6 @@ function RequireRole({
   return <>{children}</>;
 }
 
-// Students must have given their university, course and year before they can
-// browse. Always nested INSIDE RequireRole, which has already handled
-// loading, signed-out and wrong-role cases. Universities and admins pass
-// straight through. /profile is deliberately NOT wrapped, so an incomplete
-// student can still reach it and log out.
 function RequireCompletedProfile({ children }: { children: ReactNode }) {
   const { role, profile, loading } = useAuth();
 
@@ -279,6 +264,36 @@ function AnimatedRoutes() {
             <RequireRole allowedRoles={["student", "university"]}>
               <RequireCompletedProfile>
                 <PageWrapper><Explore /></PageWrapper>
+              </RequireCompletedProfile>
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/explore/international"
+          element={
+            <RequireRole allowedRoles={["student"]}>
+              <RequireCompletedProfile>
+                <PageWrapper><International /></PageWrapper>
+              </RequireCompletedProfile>
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/explore/capacity"
+          element={
+            <RequireRole allowedRoles={["student"]}>
+              <RequireCompletedProfile>
+                <PageWrapper><Capacity /></PageWrapper>
+              </RequireCompletedProfile>
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/help"
+          element={
+            <RequireRole allowedRoles={["student"]}>
+              <RequireCompletedProfile>
+                <PageWrapper><Help /></PageWrapper>
               </RequireCompletedProfile>
             </RequireRole>
           }

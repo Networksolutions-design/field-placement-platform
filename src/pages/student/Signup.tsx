@@ -17,6 +17,14 @@ const MAX_EMAIL = 254;
 const MAX_PASSWORD = 72; // bcrypt silently ignores anything beyond this
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// When true, signing up with an email that already has an account sends the
+// user to the login page with a message. This tells anyone who tries that the
+// email is registered (account enumeration). Set to false to go back to
+// treating "already registered" exactly like a fresh signup.
+const REVEAL_EXISTING_ACCOUNT = true;
+const EXISTING_ACCOUNT_MESSAGE =
+  "An account with this email already exists. Please log in.";
+
 interface PasswordChecks {
   length: boolean;
   lower: boolean;
@@ -39,9 +47,14 @@ function isPasswordValid(password: string): boolean {
   return Object.values(getPasswordChecks(password)).every(Boolean);
 }
 
-// Deliberately generic. Supabase returns success with no error for an
-// already-registered email when Confirm email is ON, so most real failures
-// end up here rather than at a specific "email in use" branch.
+// Supabase reports "already registered" a few different ways depending on
+// configuration. Code names are checked first, with a message check as backup.
+function isUserAlreadyExistsError(error: AuthError): boolean {
+  const code = (error as { code?: string }).code;
+  if (code === "user_already_exists" || code === "email_exists") return true;
+  return error.message.toLowerCase().includes("already registered");
+}
+
 function getSignUpErrorMessage(error: AuthError): string {
   const code = (error as { code?: string }).code;
   if (
@@ -99,6 +112,15 @@ export function StudentSignup() {
     return Object.keys(e).length === 0;
   }
 
+  function redirectToLogin(email: string) {
+    // The login page shows the message once, pre-fills the email, then clears
+    // this state so a refresh doesn't repeat it.
+    navigate("/student/login", {
+      replace: true,
+      state: { message: EXISTING_ACCOUNT_MESSAGE, email },
+    });
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!validate()) return;
@@ -106,13 +128,13 @@ export function StudentSignup() {
     setStage("loading");
     const email = form.email.trim().toLowerCase();
 
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email,
       password: form.password,
       options: {
         emailRedirectTo: `${window.location.origin}/verify-email`,
         // Read by the handle_new_user() trigger. role must stay exactly
-        // 'student' — the trigger ignores anything else, and nothing in
+        // 'student': the trigger ignores anything else, and nothing in
         // this file should ever send 'admin'.
         data: {
           role: "student",
@@ -122,14 +144,33 @@ export function StudentSignup() {
     });
 
     if (error) {
+      if (REVEAL_EXISTING_ACCOUNT && isUserAlreadyExistsError(error)) {
+        redirectToLogin(email);
+        return;
+      }
+      // Weak password, rate limit, invalid email, etc. stay on this page.
       console.error("StudentSignup: signUp failed —", error.message);
       showToast(getSignUpErrorMessage(error), "error");
       setStage("form");
       return;
     }
 
-    // An already-registered email also lands here (no error, by design) —
-    // shown identically to a real signup so we never confirm the email exists.
+    // With "Confirm email" on, Supabase does NOT return an error for an
+    // address that already has a confirmed account. It returns success with a
+    // placeholder user whose `identities` array is empty.
+    if (
+      REVEAL_EXISTING_ACCOUNT &&
+      data.user &&
+      Array.isArray(data.user.identities) &&
+      data.user.identities.length === 0
+    ) {
+      redirectToLogin(email);
+      return;
+    }
+
+    // With REVEAL_EXISTING_ACCOUNT off, an existing account also lands here
+    // and looks identical to a real signup, so the email is never confirmed
+    // to exist.
     showToast("Verification email sent", "success");
     navigate("/verify-email", { replace: true, state: { email } });
   }

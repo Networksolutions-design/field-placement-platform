@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Layers, Compass, Bookmark, User } from "lucide-react";
+import { Layers, Compass, Bookmark, User, HelpCircle } from "lucide-react"; // Added HelpCircle
 import { BottomNav } from "./BottomNav";
 
 const navItems = [
   { to: "/explore", label: "Explore", icon: Compass },
   { to: "/saved", label: "Saved", icon: Bookmark },
+  { to: "/help", label: "Help", icon: HelpCircle }, // Added Help link
   { to: "/profile", label: "Profile", icon: User },
 ];
 

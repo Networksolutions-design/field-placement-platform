@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import type { AuthError } from "@supabase/supabase-js";
 import { useApp } from "@/context/AppContext";
 import { Spinner } from "@/components/ui/Spinner";
@@ -8,6 +8,7 @@ import { Chrome, AlertCircle } from "lucide-react";
 
 const MAX_EMAIL = 254;
 const MAX_PASSWORD = 72;
+const MAX_REDIRECT_MESSAGE = 200;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const MSG_INVALID = "Invalid email or password.";
@@ -41,11 +42,32 @@ function classifyLoginError(error: AuthError): LoginFailure {
   return "generic";
 }
 
+// Navigation state arrives as `unknown`. Narrow it field by field, and cap
+// lengths, rather than trusting its shape.
+interface LoginRedirectState {
+  message?: string;
+  email?: string;
+}
+
+function readRedirectState(value: unknown): LoginRedirectState {
+  if (typeof value !== "object" || value === null) return {};
+  const v = value as Record<string, unknown>;
+  const message =
+    typeof v.message === "string" && v.message.trim()
+      ? v.message.trim().slice(0, MAX_REDIRECT_MESSAGE)
+      : undefined;
+  const email =
+    typeof v.email === "string" && v.email.length <= MAX_EMAIL ? v.email : undefined;
+  return { message, email };
+}
+
 export function StudentLogin() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { showToast } = useApp();
 
   const isMountedRef = useRef(true);
+  const redirectHandledRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState({ email: "", password: "" });
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -58,6 +80,21 @@ export function StudentLogin() {
       isMountedRef.current = false;
     };
   }, []);
+
+  // Message handed over by another page (e.g. signup found an existing
+  // account). Show it once, pre-fill the email, then clear the navigation
+  // state so a refresh or the back button doesn't repeat it. The ref also
+  // stops React StrictMode's double-run from showing it twice in dev.
+  useEffect(() => {
+    if (redirectHandledRef.current) return;
+    const { message, email } = readRedirectState(location.state);
+    if (!message && !email) return;
+
+    redirectHandledRef.current = true;
+    if (email) setForm((prev) => ({ ...prev, email }));
+    if (message) showToast(message, "info");
+    navigate(location.pathname, { replace: true, state: null });
+  }, [location.pathname, location.state, navigate, showToast]);
 
   function validate(): boolean {
     const e: Record<string, string> = {};
