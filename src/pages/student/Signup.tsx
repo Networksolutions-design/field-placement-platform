@@ -175,30 +175,20 @@ export function StudentSignup() {
     navigate("/verify-email", { replace: true, state: { email } });
   }
 
-  function handleGoogleSignIn() {
-    // TEMPORARY: the Google Cloud project backing this Supabase project's
-    // OAuth client is currently suspended, so the Google provider cannot be
-    // enabled in Supabase yet. Calling supabase.auth.signInWithOAuth here
-    // would fail with a provider-not-enabled error.
-    //
-    // To re-enable once the Google Cloud project is restored:
-    //   1. Supabase Dashboard → Authentication → Providers → Google → enable it.
-    //   2. Replace this function body with:
-    //        const { error } = await supabase.auth.signInWithOAuth({
-    //          provider: "google",
-    //          options: { redirectTo: `${window.location.origin}/explore` },
-    //        });
-    //        if (error) {
-    //          console.error("StudentSignup: Google sign-in failed —", error.message);
-    //          showToast("Google sign-in failed. Please try again.", "error");
-    //        }
-    //      signInWithOAuth redirects the browser away immediately on success,
-    //      so there's no further navigation to add here.
-    showToast(
-      "Google sign-in is temporarily unavailable. Please use email/password instead.",
-      "info",
-    );
+async function handleGoogleSignIn() {
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider: "google",
+    options: {
+      // This tells Supabase where to send the user after a successful Google login
+      redirectTo: `${window.location.origin}/explore`,
+    },
+  });
+
+  if (error) {
+    console.error("Google sign-in failed —", error.message);
+    showToast("Google sign-in failed. Please try again.", "error");
   }
+}
 
   return (
     <PublicLayout>
