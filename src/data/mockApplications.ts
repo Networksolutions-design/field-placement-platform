@@ -1,4 +1,4 @@
-import type { Application } from "@/types";
+import type { Application } from "@/context/AppContext";
 
 export const mockApplications: Application[] = [
   {

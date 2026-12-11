@@ -13,19 +13,25 @@ import {
   FileText,
   X,
   MapPin,
-  AlertTriangle,
   Linkedin,
   Twitter,
   Instagram,
   Facebook,
   GraduationCap,
-} from "lucide-react";
+} from "lucide-react"; // CHANGED: AlertTriangle removed (its notice now lives in the apply card)
 import { StudentLayout } from "@/components/layout/StudentLayout";
 import { UniversityBrowseLayout } from "@/components/layout/UniversityBrowseLayout";
+import { ApplicationAction } from "@/components/company/ApplicationAction"; // NEW
 import { useApp } from "@/context/AppContext";
 import { useAuth } from "@/context/AuthContext";
 import { useData } from "@/context/DataContext";
 import { supabase } from "@/lib/supabase";
+import {
+  normalizeEmail,
+  normalizeWhatsApp,
+  resolveApplyPlan,
+  type ApplyPlan,
+} from "@/utils/applyLinks"; // NEW
 
 type Tab = "details" | "location";
 
@@ -34,8 +40,9 @@ const UUID_PATTERN =
 const MAX_REPORT_REASON = 500;
 const MAX_URL = 2048;
 
+// CHANGED: added phone and coordinates
 const COMPANY_COLUMNS =
-  "id, company_name, logo_url, cover_url, status, tagline, description, categories, preferred_programmes, eligible_years, extra_requirements, po_box, address, city, region, whatsapp, contact_email, company_email, website, socials, application_method, available_slots";
+  "id, company_name, logo_url, cover_url, status, tagline, description, categories, preferred_programmes, eligible_years, extra_requirements, po_box, address, city, region, phone, coordinates, whatsapp, contact_email, company_email, website, socials, application_method, available_slots";
 
 // ---------- Explicit shapes (no `any`) ----------
 
@@ -61,7 +68,9 @@ interface CompanyView {
   address: string;
   city: string | null;
   region: string | null;
-  whatsapp: string | null; // digits only, e.g. "255712345678"
+  phone: string | null; // NEW
+  coordinates: { lat: number; lng: number } | null; // NEW
+  whatsapp: string | null; // CHANGED: raw as stored; validated by normalizeWhatsApp before use
   email: string;
   website: string | null;
   socials: Socials;
@@ -85,6 +94,8 @@ interface RawCompanyRow {
   address: string;
   city: string | null;
   region: string | null;
+  phone: string | null; // NEW
+  coordinates: unknown; // NEW
   whatsapp: string | null;
   contact_email: string;
   company_email: string;
@@ -135,6 +146,15 @@ function asSocials(value: unknown): Socials {
   };
 }
 
+// NEW
+function asCoordinates(value: unknown): { lat: number; lng: number } | null {
+  if (typeof value !== "object" || value === null) return null;
+  const v = value as Record<string, unknown>;
+  return typeof v.lat === "number" && typeof v.lng === "number"
+    ? { lat: v.lat, lng: v.lng }
+    : null;
+}
+
 function mapCompanyRow(row: RawCompanyRow): CompanyView {
   return {
     id: row.id,
@@ -151,7 +171,9 @@ function mapCompanyRow(row: RawCompanyRow): CompanyView {
     address: row.address,
     city: row.city,
     region: row.region,
-    whatsapp: row.whatsapp ? row.whatsapp.replace(/\D/g, "") : null,
+    phone: row.phone, // NEW
+    coordinates: asCoordinates(row.coordinates), // NEW
+    whatsapp: row.whatsapp, // CHANGED: no longer stripped here
     email: row.contact_email || row.company_email,
     website: row.website,
     socials: asSocials(row.socials),
@@ -328,6 +350,27 @@ export function CompanyDetail() {
     return match?.coordinator_whatsapp ? match.coordinator_whatsapp.replace(/\D/g, "") : "";
   }, [universities, studentProfile]);
 
+  // NEW: which apply state to show. Pure, so it lives above the early
+  // returns with the other hooks.
+  const applyPlan = useMemo<ApplyPlan | null>(() => {
+    if (!company || !studentProfile) return null;
+    return resolveApplyPlan(
+      {
+        name: company.name,
+        applicationMethod: company.applicationMethod,
+        email: company.email,
+        whatsapp: company.whatsapp,
+        phone: company.phone,
+        websiteUrl: toSafeHttpUrl(company.website),
+        address: company.address,
+        city: company.city,
+        region: company.region,
+        coordinates: company.coordinates,
+      },
+      studentProfile,
+    );
+  }, [company, studentProfile]);
+
   const Layout = isUniversity ? UniversityBrowseLayout : StudentLayout;
 
   async function incrementStat(companyId: string, field: StatField) {
@@ -385,14 +428,23 @@ export function CompanyDetail() {
 
   const companyId = company.id;
   const websiteUrl = toSafeHttpUrl(company.website);
-  const whatsappUrl = company.whatsapp ? `https://wa.me/${company.whatsapp}` : null;
-  const emailUrl = company.email ? `mailto:${company.email}` : null;
+  // CHANGED: both links now go through the strict validators
+  const whatsappDigits = normalizeWhatsApp(company.whatsapp);
+  const whatsappUrl = whatsappDigits ? `https://wa.me/${whatsappDigits}` : null;
+  const safeEmail = normalizeEmail(company.email);
+  const emailUrl = safeEmail ? `mailto:${safeEmail}` : null;
   const linkedinUrl = toSafeHttpUrl(company.socials.linkedin);
   const xUrl = toSafeHttpUrl(company.socials.x);
   const instagramUrl = toSafeHttpUrl(company.socials.instagram);
   const facebookUrl = toSafeHttpUrl(company.socials.facebook);
   const hasSocials = Boolean(linkedinUrl || xUrl || instagramUrl || facebookUrl);
   const cityRegion = [company.city, company.region].filter(Boolean).join(", ");
+
+  // NEW: the mismatch notice now renders inside the apply card
+  const yearNotice =
+    !yearMatches && studentProfile && company.acceptedYears.length > 0
+      ? `This company accepts ${company.acceptedYears.join(", ")}. You are in ${studentProfile.yearOfStudy}. You can still reach out, but check their requirements first.`
+      : null;
 
   const contactMessage = encodeURIComponent(
     `Hello, I am a student of ${studentProfile?.university || "my university"} and I need guidance regarding a field placement.`,
@@ -582,6 +634,20 @@ export function CompanyDetail() {
           <ActionLink href={websiteUrl} Icon={Globe} label="Website" external />
         </div>
 
+        {/* ===== NEW: How to apply (students only) ===== */}
+        {isStudent && applyPlan && (
+          <ApplicationAction
+            key={company.id}
+            plan={applyPlan}
+            availableSlots={company.availableSlots}
+            yearNotice={yearNotice}
+            hasApplied={hasApplied}
+            busy={busyApply}
+            onMarkApplied={handleApply}
+            onToast={showToast}
+          />
+        )}
+
         {/* ===== Tabs ===== */}
         <div className="mt-6 border-b border-gray-200 flex">
           <TabButton active={tab === "details"} onClick={() => setTab("details")} label="Details" />
@@ -593,17 +659,6 @@ export function CompanyDetail() {
           <div className="mt-5 space-y-5">
             <div className="rounded-xl border border-gray-200 bg-white p-4 space-y-4">
               <h2 className="text-sm font-semibold text-gray-900">Field placement requirements</h2>
-
-              {/* Year mismatch notice */}
-              {!yearMatches && studentProfile && company.acceptedYears.length > 0 && (
-                <div className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2.5 text-sm text-amber-800">
-                  <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-                  <span>
-                    This company accepts {company.acceptedYears.join(", ")}. You are in{" "}
-                    {studentProfile.yearOfStudy}.
-                  </span>
-                </div>
-              )}
 
               <div>
                 <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1.5">
@@ -652,16 +707,8 @@ export function CompanyDetail() {
                 </div>
               )}
 
-              <div>
-                <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1.5">
-                  Application method
-                </p>
-                <p className="text-sm text-gray-700">
-                  {company.applicationMethod === "office_visit"
-                    ? "Drop off a hard-copy application letter at our office"
-                    : "Email or WhatsApp a scanned copy of your application letter"}
-                </p>
-              </div>
+              {/* CHANGED: the "Application method" row was removed; the
+                  "How to apply" card above now says it. */}
 
               <div>
                 <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1.5">
@@ -763,7 +810,9 @@ export function CompanyDetail() {
         )}
       </div>
 
-      {/* ===== Sticky "I Applied Here" bar (mobile, students only) ===== */}
+      {/* ===== Sticky "I Applied Here" bar (mobile, students only) =====
+          Kept for now. It becomes redundant now that the apply card can mark
+          an application at every screen width; remove it in a follow-up. */}
       {isStudent && (
         <div className="fixed bottom-16 left-0 right-0 z-30 sm:hidden">
           <div className="mx-3 mb-1">

@@ -7,24 +7,41 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type {
-  Application,
-  ApplicationStatus,
-  Company,
-  CompanyDashboardStats,
-  Student,
-  Toast,
-  University,
-} from "@/types";
+import { mockStudents } from "@/data/mockStudents";
+import { mockCompanies } from "@/data/mockCompanies";
+import { mockApplications } from "@/data/mockApplications";
+import { mockUniversities } from "@/data/mockUniversities";
+
+// ==========================================
+// LEGACY TYPES (Loosely typed to prevent migration errors)
+// ==========================================
+export type Student = any;
+export type Company = any;
+export type University = any;
+
+export type ApplicationStatus = "pending" | "accepted" | "rejected" | "withdrawn";
+
+export interface Application {
+  id: string;
+  companyId: string;
+  studentId: string;
+  status: ApplicationStatus;
+  appliedAt: string;
+  coverLetter?: string;
+  documents?: string[];
+}
+
+export interface CompanyDashboardStats {
+  total: number;
+  pending: number;
+  accepted: number;
+  rejected: number;
+}
 
 export interface ChecklistItem {
   id: string;
   text: string;
 }
-import { mockStudent, mockStudents } from "@/data/mockStudents";
-import { mockCompanies } from "@/data/mockCompanies";
-import { mockApplications } from "@/data/mockApplications";
-import { mockUniversities } from "@/data/mockUniversities";
 
 export interface ReportedProfile {
   id: string;
@@ -32,6 +49,12 @@ export interface ReportedProfile {
   reason: string;
   reportedBy: string;
   reportedAt: string;
+}
+
+export interface Toast {
+  id: string;
+  message: string;
+  type?: "success" | "error" | "info";
 }
 
 export const DEFAULT_LETTER_TEMPLATE = `{contactPerson}
@@ -158,16 +181,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       onboardingComplete: boolean;
     } | null>(STORAGE_KEYS.studentSession, null);
     if (session && session.onboardingComplete) return session.profile;
-    return loadStored<Student | null>(STORAGE_KEYS.student, mockStudent);
+    return loadStored<Student | null>(STORAGE_KEYS.student, null);
   });
+  
   const [currentCompany, setCurrentCompany] = useState<Company | null>(() => {
     const session = loadStored<{ profile: Company } | null>(
       STORAGE_KEYS.companySession,
       null,
     );
     if (session) return session.profile;
-    return mockCompanies[0];
+    return null;
   });
+
   const [savedCompanyIds, setSavedCompanyIds] = useState<string[]>(() =>
     loadStored<string[]>(STORAGE_KEYS.saved, seedSaved),
   );
@@ -179,6 +204,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [companies, setCompanies] = useState<Company[]>(mockCompanies);
   const [universities, setUniversities] = useState<University[]>(mockUniversities);
   const [students] = useState<Student[]>(mockStudents);
+  
   const [currentUniversity, setCurrentUniversity] = useState<University | null>(() => {
     const session = loadStored<{ profile: University } | null>(
       STORAGE_KEYS.universitySession,
@@ -187,6 +213,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (session) return session.profile;
     return null;
   });
+  
   const [approvalChecklist, setApprovalChecklist] = useState<ChecklistItem[]>(
     () => loadStored<ChecklistItem[]>(STORAGE_KEYS.checklist, seedChecklist),
   );
@@ -227,16 +254,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const toggleSave = useCallback(
     (companyId: string) => {
-      setSavedCompanyIds((prev) => {
-        if (prev.includes(companyId)) {
-          showToast("Removed from saved", "info");
-          return prev.filter((id) => id !== companyId);
-        }
-        showToast("Saved to your list", "success");
-        return [...prev, companyId];
-      });
+      const wasSaved = savedCompanyIds.includes(companyId);
+      setSavedCompanyIds((prev) =>
+        wasSaved ? prev.filter((id) => id !== companyId) : [...prev, companyId],
+      );
+      showToast(
+        wasSaved ? "Removed from saved" : "Saved to your list",
+        wasSaved ? "info" : "success",
+      );
     },
-    [showToast],
+    [savedCompanyIds, showToast],
   );
 
   const isSaved = useCallback(
@@ -291,17 +318,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const updateStudentProfile = useCallback((partial: Partial<Student>) => {
-    setCurrentStudent((prev) =>
+    setCurrentStudent((prev: any) =>
       prev ? { ...prev, ...partial } : prev,
     );
   }, []);
 
   const updateCompanyProfile = useCallback((partial: Partial<Company>) => {
-    setCurrentCompany((prev) => (prev ? { ...prev, ...partial } : prev));
+    setCurrentCompany((prev: any) => (prev ? { ...prev, ...partial } : prev));
   }, []);
 
   const updateUniversityProfile = useCallback((partial: Partial<University>) => {
-    setCurrentUniversity((prev) => (prev ? { ...prev, ...partial } : prev));
+    setCurrentUniversity((prev: any) => (prev ? { ...prev, ...partial } : prev));
   }, []);
 
   const setStudent = useCallback((student: Student | null) => {
@@ -325,16 +352,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const approveCompany = useCallback(
     (companyId: string) => {
-      setCompanies((prev) =>
-        prev.map((c) =>
+      setCompanies((prev: any[]) =>
+        prev.map((c: any) =>
           c.id === companyId
-            ? { ...c, verified: true, status: "live" as const }
+            ? { ...c, verified: true, status: "live" }
             : c,
         ),
       );
-      setCurrentCompany((prev) =>
+      setCurrentCompany((prev: any) =>
         prev && prev.id === companyId
-          ? { ...prev, verified: true, status: "live" as const }
+          ? { ...prev, verified: true, status: "live" }
           : prev,
       );
       showToast("Company approved and is now live", "success");
@@ -344,10 +371,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const rejectCompany = useCallback(
     (companyId: string, reason: string) => {
-      setCompanies((prev) =>
-        prev.map((c) =>
+      setCompanies((prev: any[]) =>
+        prev.map((c: any) =>
           c.id === companyId
-            ? { ...c, verified: false, status: "inactive" as const }
+            ? { ...c, verified: false, status: "inactive" }
             : c,
         ),
       );
@@ -377,8 +404,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const markCompanyViewed = useCallback((companyId: string) => {
-    setCompanies((prev) =>
-      prev.map((c) =>
+    setCompanies((prev: any[]) =>
+      prev.map((c: any) =>
         c.id === companyId ? { ...c, adminViewed: true } : c,
       ),
     );
@@ -390,16 +417,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const approveUniversity = useCallback(
     (universityId: string) => {
-      setUniversities((prev) =>
-        prev.map((u) =>
+      setUniversities((prev: any[]) =>
+        prev.map((u: any) =>
           u.id === universityId
-            ? { ...u, verified: true, status: "live" as const }
+            ? { ...u, verified: true, status: "live" }
             : u,
         ),
       );
-      setCurrentUniversity((prev) =>
+      setCurrentUniversity((prev: any) =>
         prev && prev.id === universityId
-          ? { ...prev, verified: true, status: "live" as const }
+          ? { ...prev, verified: true, status: "live" }
           : prev,
       );
       showToast("University approved and is now live", "success");
@@ -409,10 +436,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const rejectUniversity = useCallback(
     (universityId: string, reason: string) => {
-      setUniversities((prev) =>
-        prev.map((u) =>
+      setUniversities((prev: any[]) =>
+        prev.map((u: any) =>
           u.id === universityId
-            ? { ...u, verified: false, status: "inactive" as const }
+            ? { ...u, verified: false, status: "inactive" }
             : u,
         ),
       );
@@ -422,8 +449,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const markUniversityViewed = useCallback((universityId: string) => {
-    setUniversities((prev) =>
-      prev.map((u) =>
+    setUniversities((prev: any[]) =>
+      prev.map((u: any) =>
         u.id === universityId ? { ...u, adminViewed: true } : u,
       ),
     );

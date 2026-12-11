@@ -8,19 +8,19 @@ import { useApp } from "@/context/AppContext";
 import { useAuth } from "@/context/AuthContext";
 import { supabase } from "@/lib/supabase";
 import { isStudentProfileComplete, readAcademicProfile } from "@/utils/studentProfile";
-import type { YearOfStudy } from "@/types";
 import { ArrowLeft, GraduationCap, Info } from "lucide-react";
 
 const OTHER_OPTION = "Other";
 
-const years: YearOfStudy[] = [
+const years = [
   "Year 1",
   "Year 2",
   "Year 3",
   "Year 4",
   "Year 5",
   "Postgraduate",
-];
+] as const;
+type YearOfStudy = (typeof years)[number];
 
 // Client-side caps (mirrored by the optional CHECK constraints in the SQL).
 const MAX_UNIVERSITY = 150;
@@ -33,7 +33,7 @@ interface UniversityNameRow {
 }
 
 function isYear(value: string): value is YearOfStudy {
-  return (years as string[]).includes(value);
+  return years.includes(value as YearOfStudy);
 }
 
 export function StudentOnboarding() {

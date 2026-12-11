@@ -59,6 +59,7 @@ export function UniversityDashboard() {
       return;
     }
 
+    const userId = user.id;
     let isMounted = true;
     setLoadingProfile(true);
 
@@ -69,14 +70,14 @@ export function UniversityDashboard() {
         .select(
           "university_name, acronym, university_type, tcu_registration_number, year_established, address, phone, website, coordinator_whatsapp, logo_url, status"
         )
-        .eq("id", user.id)
+        .eq("id", userId)
         .maybeSingle();
 
       // 2. Fetch University Stats
       const { data: statsDataResult, error: statsError } = await supabase
         .from("university_stats")
         .select("total_views, total_saves, total_applied")
-        .eq("university_id", user.id)
+        .eq("university_id", userId)
         .maybeSingle();
 
       if (!isMounted) return;

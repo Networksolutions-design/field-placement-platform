@@ -1,4 +1,4 @@
-import type { University } from "@/types";
+import type { University } from "@/context/AppContext";
 
 export const mockUniversities: University[] = [
   {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ComponentProps } from "react";
 import { Link } from "react-router-dom";
 import { Search } from "lucide-react";
 import { StudentLayout } from "@/components/layout/StudentLayout";
@@ -10,7 +10,16 @@ import { useAuth } from "@/context/AuthContext";
 import { StaggerContainer } from "@/components/motion/StaggerContainer";
 import { StaggerItem } from "@/components/motion/StaggerItem";
 import { Skeleton } from "@/components/ui/Skeleton";
-import type { Category, Company } from "@/types";
+
+type Category =
+  | "Valuation"
+  | "Land Surveying"
+  | "GIS & Mapping"
+  | "Real Estate"
+  | "Construction"
+  | "Accounting"
+  | "IT"
+  | "Engineering";
 
 const CATEGORIES: (Category | "All")[] = [
   "All",
@@ -144,7 +153,7 @@ export function Explore() {
                 verified: true,
                 logoColor: "#0d9488",
                 category: (c.categories[0] ?? "Valuation") as Category,
-              } as unknown as Company;
+              } as unknown as ComponentProps<typeof CompanyCard>["company"];
 
               const matchesYear =
                 !isUniversity && studentYear !== null && c.eligible_years.includes(studentYear);

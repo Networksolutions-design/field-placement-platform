@@ -1,4 +1,4 @@
-import type { Student } from "@/types";
+import type { Student } from "@/context/AppContext";
 
 export const mockStudent: Student = {
   id: "s1",

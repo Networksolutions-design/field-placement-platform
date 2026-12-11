@@ -9,7 +9,6 @@ import { Spinner } from "@/components/ui/Spinner";
 import { useApp } from "@/context/AppContext";
 import { useAuth } from "@/context/AuthContext";
 import { supabase } from "@/lib/supabase";
-import type { Category, YearOfStudy } from "@/types";
 import {
   ArrowLeft,
   Check,
@@ -18,7 +17,8 @@ import {
   Upload,
   Image as ImageIcon,
 } from "lucide-react";
-
+type YearOfStudy = "Year 1" | "Year 2" | "Year 3" | "Year 4" | "Year 5" | "Postgraduate";
+type Category = "Valuation" | "Land Surveying" | "GIS & Mapping" | "Real Estate" | "Construction" | "Accounting" | "IT" | "Engineering";
 const ALL_CATEGORIES: Category[] = [
   "Valuation",
   "Land Surveying",
@@ -31,13 +31,13 @@ const ALL_CATEGORIES: Category[] = [
 ];
 
 const ALL_YEARS: YearOfStudy[] = [
+  "Year 1",
   "Year 2",
   "Year 3",
   "Year 4",
   "Year 5",
   "Postgraduate",
 ];
-
 const PROGRAMME_OPTIONS = [
   "Land Management",
   "Land Surveying",

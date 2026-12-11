@@ -48,7 +48,7 @@ const LOG_LIMIT = 20;
 
 type EntityType = "company" | "university";
 type ActionKind = "approve" | "reject" | "suspend" | "restore";
-type CompanyTab = "pending" | "approved" | "suspended" | "rejected";
+type CompanyTab = "pending" | "approved" | "suspended" | "rejected"| "all";
 
 interface AdminCompany {
   id: string;
@@ -60,6 +60,7 @@ interface AdminCompany {
   status: string;
   adminViewed: boolean;
   logoUrl: string | null;
+  createdAt: string;
 }
 
 interface AdminUniversity {
@@ -113,6 +114,7 @@ interface RawCompanyRow {
   status: string;
   admin_viewed: boolean;
   logo_url: string | null;
+  created_at: string;
 }
 
 interface RawUniversityRow {
@@ -161,6 +163,7 @@ function mapCompany(row: RawCompanyRow): AdminCompany {
     status: row.status,
     adminViewed: row.admin_viewed,
     logoUrl: row.logo_url,
+    createdAt: formatDate(row.created_at),
   };
 }
 
@@ -632,12 +635,14 @@ export function AdminDashboard() {
     approved: approvedCompanies.length,
     suspended: suspendedCompanies.length,
     rejected: rejectedCompanies.length,
+    all: companies.length,
   };
   const tabCompanies: Record<CompanyTab, AdminCompany[]> = {
     pending: pendingCompanies,
     approved: approvedCompanies,
     suspended: suspendedCompanies,
     rejected: rejectedCompanies,
+    all: companies,
   };
   const visibleCompanies = tabCompanies[tab];
 
@@ -687,7 +692,7 @@ export function AdminDashboard() {
           </div>
 
           <div className="flex gap-1 p-1 bg-gray-100 rounded-xl mb-4 overflow-x-auto">
-            {(["pending", "approved", "suspended", "rejected"] as CompanyTab[]).map((t) => (
+            {(["pending", "approved", "suspended", "rejected", "all"] as CompanyTab[]).map((t) => (
               <button
                 key={t}
                 onClick={() => setTab(t)}
@@ -704,9 +709,11 @@ export function AdminDashboard() {
             <Card className="p-8 text-center">
               <CheckCircle2 className="w-10 h-10 text-green-500 mx-auto mb-3" />
               <p className="text-sm text-gray-500">
-                {tab === "pending"
-                  ? "No institutions waiting for approval. You're all caught up."
-                  : `No ${tab} companies.`}
+               {tab === "pending"
+  ? "No institutions waiting for approval. You're all caught up."
+  : tab === "all"
+    ? "No companies have registered yet."
+    : `No ${tab} companies.`}
               </p>
             </Card>
           ) : (
@@ -751,6 +758,7 @@ export function AdminDashboard() {
                             <MapPin className="w-3 h-3" /> {company.address}
                           </span>
                           <span>{company.email}</span>
+                          <span>Registered {company.createdAt}</span>
                         </div>
                       </div>
                     </div>

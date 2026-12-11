@@ -1,4 +1,4 @@
-import type { Company } from "@/types";
+import type { Company } from "@/context/AppContext";
 
 export const mockCompanies: Company[] = [
   {
